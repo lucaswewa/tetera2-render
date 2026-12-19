@@ -1,5 +1,5 @@
-# cargo-deny's checks: licences, advisories, sources. Until R0.2 brings `cargo xtask gate` and
-# `cargo xtask ci`, run them with `cargo deny --locked check` (CLAUDE.md, Checks).
+# cargo-deny's checks: licences, advisories, sources. `cargo xtask gate` and `cargo xtask ci` run
+# them (tetera2's ADR-0006).
 
 [graph]
 # The renderer ships for Windows (CLAUDE.md) and for the page: the native build, and the wasm in

@@ -24,6 +24,9 @@ crates/tetera2-render/         the renderer, with no platform code
 crates/tetera2-render-web/     the wasm entry, which the package's worker loads
 crates/tetera2-render-native/  the headless native build
 pkg/                           the npm package, @tetera2/render: its glue and worker in src/, built into dist/
+pkg/page/                      the repository's own page, which starts the renderer from the build
+pkg/e2e/                       Playwright's specs of the page, in Edge
+xtask/                         the gate, the package's build, the page's server, local CI and releases
 deny.toml                      cargo-deny's checks: the licences allowed, advisories, the sources of crates
 CLAUDE.md                      the rules for working here: delivering a change, dependencies, tests, checks
 ```
@@ -45,7 +48,7 @@ Windows 11 on x86_64 only (CLAUDE.md).
    rustup target add wasm32-unknown-unknown --toolchain 1.98.1-x86_64-pc-windows-msvc
    ```
 
-4. **wasm-bindgen's CLI,** at the version of the `wasm-bindgen` crate in `Cargo.toml`. It refuses a wasm built with any other:
+4. **wasm-bindgen's CLI,** at the version of the `wasm-bindgen` crate in `Cargo.toml`. It refuses a wasm built with any other, and the gate checks it:
 
    ```powershell
    cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -63,19 +66,23 @@ Windows 11 on x86_64 only (CLAUDE.md).
    cargo install cargo-deny --version 0.20.2 --locked
    ```
 
+7. **Edge** comes with Windows 11. The page's specs run in the installed Edge, so Playwright downloads no browser.
+
 ## Working on it
 
 | | |
 |---|---|
-| `cargo build -p tetera2-render-web --target wasm32-unknown-unknown` | the wasm |
-| `cd pkg; npm run build` | the package, into `pkg/dist/`: the wasm in release, wasm-bindgen's module for it, and the glue and worker compiled |
-| `cd pkg; npm run lint` | ESLint and Prettier, tetera2's rules |
-| `cd pkg; npm run typecheck` | TypeScript, after a build, which writes wasm-bindgen's `.d.ts` |
-| `cargo test --workspace` | the tests |
+| `cargo xtask gate` | every check on the working tree: nothing from a local checkout in the lockfiles, formatting, clippy (native, and wasm32 for the page's crates), the Rust tests, cargo-deny, wasm-bindgen's version, then the package's lint, build and typecheck. `--e2e` adds the page's specs. Run it before each commit |
+| `cargo xtask ci` | CI, on this machine ([ADR-0006](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0006-local-ci-and-releases.md)): every check and the page's specs, on a fresh clone of the last commit after `npm ci`. Its summary, in `target/ci/runs/`, goes in the pull request |
+| `cargo xtask package` | the package, into `pkg/dist/`: the wasm in release, wasm-bindgen's module for it, and the glue and the worker compiled. `cd pkg; npm run build` runs it too |
+| `cargo xtask page` | the package, built, then the repository's page, served on a port the system picks and opened in the browser. It shows whether the renderer started, and its version |
+| `cargo xtask e2e` | the page's specs: Playwright drives the worker in Edge, against the last build |
+| `cargo xtask release v0.1.0` | a release, on this machine: `ci`'s checks on a fresh clone of the tag, then the package's tarball, `tetera2-render-0.1.0.tgz`, and `SHA256SUMS`, into `dist/v0.1.0/`, for the owner to publish |
+| `cargo build -p tetera2-render-web --target wasm32-unknown-unknown` | the wasm alone |
 | `npm install ..\tetera2-render\pkg` | in tetera2's `web/`: the package from this checkout, built first, for a while (ADR-0003, decision 9). It is never committed |
 
-CLAUDE.md lists the checks to run before each commit.
+CLAUDE.md says when to run which.
 
 ## Status
 
-A scaffold: the workspace and its rules, and the package's skeleton (R0.1). The worker loads the wasm and reports the renderer's version; nothing is drawn yet. Local CI and releases come next, in R0.2, then the worker draws in R2.1.
+A scaffold: the workspace and its rules (R0.1), then local CI and releases (R0.2). The worker loads the wasm and reports the renderer's version; nothing is drawn yet. The worker draws in R2.1.

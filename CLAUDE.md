@@ -13,7 +13,7 @@
   - Never push to `main`, and never create a tag, without the owner's word.
   - **A phase of the plan** is one such change: the branch `r2.3-short-name`, the title `R2.3: <title>`, its description as [how phases work](https://github.com/lucaswewa/tetera2/blob/main/docs/plan/README.md#how-phases-work) says.
 - **A change across repositories lands bottom-up:** the protocol first, then the renderer, then tetera2's pins.
-- **Nothing from a local checkout is committed:** no `[patch]` to a path in `Cargo.lock`, and no `file:` package in `pkg/package-lock.json`. A `[patch]` table in `C:\repos\.cargo\config.toml` works on two repositories at once, and stays out of every commit.
+- **Nothing from a local checkout is committed:** no `[patch]` to a path in `Cargo.lock`, and no `file:` package in `pkg/package-lock.json`. The gate refuses both. A `[patch]` table in `C:\repos\.cargo\config.toml` works on two repositories at once, and stays out of every commit.
 
 ## Rules
 
@@ -37,21 +37,40 @@
   - npm, in `pkg/`: `npm install --before=<the date two weeks ago>`.
   - Cargo: `cargo update -p <crate> --precise <version>` back to the newest version old enough, for each crate that is newer.
   - An advisory that only a newer version fixes goes to the owner: wait, or take the newer version.
-- **wasm-bindgen** is pinned exactly (`=`) in the workspace's `Cargo.toml`, because the package's build runs wasm-bindgen's CLI at the same version (README.md, Setting up). The two change together, in one pull request.
+- **wasm-bindgen** is pinned exactly (`=`) in the workspace's `Cargo.toml`, because the package's build runs wasm-bindgen's CLI at the same version (README.md, Setting up), and the gate checks it. The two change together, in one pull request.
 - **tetera2-protocol** is a git dependency by tag, added to `allow-git` in deny.toml.
 - **Name each new dependency** in the pull request, with what it is for.
 
 ## Checks
 
-Until R0.2 brings `cargo xtask gate` and `cargo xtask ci` (tetera2's ADR-0006), run the gate's steps by hand before each commit, on the working tree, stopping at the first failure:
+tetera2's [ADR-0006](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0006-local-ci-and-releases.md). The two commands run the same checks:
 
-```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --exclude tetera2-render-native --target wasm32-unknown-unknown --locked -- -D warnings
-cargo test --workspace --locked
-cargo deny --locked --log-level error check
-cd pkg; npm ci; npm run build; npm run lint; npm run typecheck
-```
+- **Before each commit,** on the working tree; it stops at the first failure:
 
-`typecheck` needs the build first, for wasm-bindgen's `.d.ts`. Paste the results into the pull request's description.
+  ```powershell
+  cargo xtask gate
+  ```
+
+  `--e2e` adds the page's specs, in Edge.
+
+- **Before opening a pull request, and again on its last commit,** on a fresh clone of the commit, with a clean install of the package's tools and the page's specs:
+
+  ```powershell
+  cargo xtask ci
+  ```
+
+  It checks the commit, not the working tree, so commit first. Paste its `summary.md`, from `target/ci/runs/`, into the pull request's description. A pull request is merged only with a passing summary for its head commit.
+
+## Releases
+
+tetera2's ADR-0006. Only with the owner's word, at each step:
+
+1. The owner tags the commit `v<version>`, the workspace's version in `Cargo.toml`, which `pkg/package.json` shares.
+2. Build and check the release on a fresh clone of the tag:
+
+   ```powershell
+   cargo xtask release v0.1.0
+   ```
+
+   The package's tarball, `tetera2-render-0.1.0.tgz`, and `SHA256SUMS` go to `dist/v0.1.0/`, and its summary to `target/ci/runs/`.
+3. The owner pushes the tag and makes the GitHub release from those files, with the summary as its notes. The crates need no asset: Cargo takes them by the tag.
