@@ -1,0 +1,19 @@
+[package]
+name = "tetera2-render-web"
+description = "tetera2's renderer in the page: the wasm entry that its Web Worker loads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The wasm that wasm-bindgen's CLI turns into the package's module (pkg/).
+crate-type = ["cdylib"]
+
+[dependencies]
+tetera2-render.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

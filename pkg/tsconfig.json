@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    // Only what a worker has. The glue in the page uses nothing more, so it never touches the DOM:
+    // the page hands it what it needs.
+    "lib": ["ES2023", "WebWorker"],
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    // wasm-bindgen writes its module into `dist/wasm/`; `src/worker.ts` imports it as `./wasm/`.
+    "rootDirs": ["src", "dist"]
+  },
+  "include": ["src"]
+}

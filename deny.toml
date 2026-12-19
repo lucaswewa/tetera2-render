@@ -1,0 +1,50 @@
+# cargo-deny's checks: licences, advisories, sources. Until R0.2 brings `cargo xtask gate` and
+# `cargo xtask ci`, run them with `cargo deny --locked check` (CLAUDE.md, Checks).
+
+[graph]
+# The renderer ships for Windows (CLAUDE.md) and for the page: the native build, and the wasm in
+# the package. Only those two targets' dependencies count.
+targets = ["x86_64-pc-windows-msvc", "wasm32-unknown-unknown"]
+all-features = true
+
+[advisories]
+# Each ignored advisory needs the owner's word, and its reason beside it.
+ignore = []
+
+[licenses]
+# Permissive licences, tetera2's list. Anything else goes to the owner, and is added under
+# `exceptions` for the one crate that needs it, with the reason and the date of the owner's word.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+]
+confidence-threshold = 0.8
+# Allowed licences that no dependency uses yet aren't worth a warning.
+unused-allowed-license = "allow"
+exceptions = []
+
+# The workspace's own crates aren't published (`publish = false`), and tetera2-render has no
+# licence yet: the owner chooses it.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own crates depend on each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# tetera2-protocol joins by git tag when the renderer first depends on it, in R2.3 (tetera2's
+# ADR-0003).
+allow-git = []
