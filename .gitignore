@@ -32,3 +32,7 @@ node_modules/
 # What `npm pack` makes, and `cargo xtask release` copies to dist/<tag>/.
 *.tgz
 /dist/
+
+# What a golden test that failed saved beside its golden image.
+/crates/tetera2-render-native/tests/goldens/*.actual.png
+/crates/tetera2-render-native/tests/goldens/*.diff.png

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::exec;
+use crate::goldens;
 use crate::package;
 use crate::steps::{self, Step};
 
@@ -26,6 +27,9 @@ pub fn checks(root: &Path, e2e: bool) -> Vec<Step> {
         command
     };
     let (lock_root, bindgen_root) = (root.to_owned(), root.to_owned());
+    // The golden images are compared here, never written: only `cargo xtask goldens` writes them.
+    let mut tests = cargo(&["test", "--workspace", "--locked"]);
+    tests.env_remove(goldens::WRITE);
 
     let mut steps = vec![
         Step::check("lockfiles: nothing from a local checkout", move || {
@@ -61,7 +65,7 @@ pub fn checks(root: &Path, e2e: bool) -> Vec<Step> {
                 "warnings",
             ]),
         ),
-        Step::run("cargo test", cargo(&["test", "--workspace", "--locked"])),
+        Step::run("cargo test", tests),
         // Errors only: a duplicate version is a warning, not a failure, as in tetera2.
         Step::run(
             "cargo deny: licences, advisories, sources",
@@ -170,6 +174,23 @@ fn local_npm_package(lock: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A variable left in the shell that ran the gate never makes it write the golden images.
+    #[test]
+    fn the_tests_compare_the_golden_images_and_never_write_them() {
+        let steps = checks(Path::new("."), false);
+        let tests = steps
+            .iter()
+            .find(|step| step.name == "cargo test")
+            .expect("the gate runs the tests");
+        let crate::steps::Action::Run(command) = &tests.action else {
+            panic!("the tests are a command");
+        };
+        let cleared = command
+            .get_envs()
+            .any(|(name, value)| name == goldens::WRITE && value.is_none());
+        assert!(cleared, "the tests run with {} cleared", goldens::WRITE);
+    }
 
     #[test]
     fn packages_from_a_patch_are_found() {

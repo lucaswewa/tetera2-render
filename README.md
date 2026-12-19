@@ -27,7 +27,7 @@ Each part exists from R0.1, and starts its real work in the phase of [the plan](
 ```
 crates/tetera2-render/         the renderer, with no platform code
 crates/tetera2-render-web/     the wasm entry, which the package's worker loads
-crates/tetera2-render-native/  the headless native build
+crates/tetera2-render-native/  the headless native build, on WARP, and the golden images in tests/goldens/
 pkg/                           the npm package, @tetera2/render: its glue and worker in src/, built into dist/
 pkg/page/                      the repository's own page, which starts the renderer from the build
 pkg/e2e/                       Playwright's specs of the page, in Edge
@@ -82,6 +82,8 @@ Windows 11 on x86_64 only (CLAUDE.md).
 | `cargo xtask package` | the package, into `pkg/dist/`: the wasm in release, wasm-bindgen's module for it, and the glue and the worker compiled. `cd pkg; npm run build` runs it too |
 | `cargo xtask page` | the package, built, then the repository's page, served on a port the system picks and opened in the browser: the test triangle, which stays sharp as the window is resized or the page zoomed. The page shows the last frame's size in device pixels, and a log of what the renderer reported |
 | `cargo xtask e2e` | the page's specs: Playwright drives the worker in Edge, against the last build |
+| `cargo test -p tetera2-render-native` | the golden images: the renderer's output drawn on WARP, Windows' software GPU, and compared with the committed images within a tolerance. An image that doesn't match fails, and saves what it drew and the difference beside its golden image, as `<name>.actual.png` and `<name>.diff.png` |
+| `cargo xtask goldens` | the golden images, drawn again and written over the committed ones, for a change to the renderer's output made on purpose. Look at them in git's diff before committing them |
 | `cargo xtask release v0.1.0` | a release, on this machine: `ci`'s checks on a fresh clone of the tag, then the package's tarball, `tetera2-render-0.1.0.tgz`, and `SHA256SUMS`, into `dist/v0.1.0/`, for the owner to publish |
 | `cargo build -p tetera2-render-web --target wasm32-unknown-unknown` | the wasm alone |
 | `npm install ..\tetera2-render\pkg` | in tetera2's `web/`: the package from this checkout, built first, for a while (ADR-0003, decision 9). It is never committed |
@@ -90,4 +92,4 @@ CLAUDE.md says when to run which.
 
 ## Status
 
-The workspace and its rules (R0.1), local CI and releases (R0.2), then the worker and its surface (R2.1). The worker draws a test triangle with WebGPU on its canvas, at the canvas's size in device pixels, and starts again on a fresh canvas after a lost device. Golden images on WARP come next, in R2.2.
+The workspace and its rules (R0.1), local CI and releases (R0.2), the worker and its surface (R2.1), then golden images on WARP (R2.2). The worker draws a test triangle with WebGPU on its canvas, at the canvas's size in device pixels, and starts again on a fresh canvas after a lost device. Natively, the same triangle is drawn on WARP and checked against a committed image. The scene client comes next, in R2.3, once the protocol's release 0.1.0 and the core's 0.2.0 are out.
