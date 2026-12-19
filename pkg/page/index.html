@@ -4,10 +4,48 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>tetera2-render</title>
+    <style>
+      body {
+        margin: 0;
+        font:
+          14px system-ui,
+          sans-serif;
+        color: #e6e6e6;
+      }
+      /* The renderer fills the window, and the page floats over it, as tetera2's UI will. */
+      #viewport {
+        position: fixed;
+        inset: 0;
+      }
+      #panel {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        max-width: 28em;
+        padding: 8px 12px;
+        border-radius: 6px;
+        background: rgb(0 0 0 / 45%);
+        backdrop-filter: blur(6px);
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 16px;
+      }
+      p,
+      ol {
+        margin: 4px 0;
+      }
+    </style>
     <script type="module" src="page.js"></script>
   </head>
   <body>
-    <h1>tetera2-render</h1>
-    <p>The renderer: <output data-testid="renderer-status">Starting…</output></p>
+    <div id="viewport" data-testid="viewport"></div>
+    <div id="panel">
+      <h1>tetera2-render</h1>
+      <p>The renderer: <output data-testid="renderer-status">Starting…</output></p>
+      <p>Its last frame: <output data-testid="frame">none</output></p>
+      <button type="button" data-testid="stop" disabled>Stop</button>
+      <ol data-testid="log"></ol>
+    </div>
   </body>
 </html>

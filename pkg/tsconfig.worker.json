@@ -1,0 +1,9 @@
+{
+  // The worker's script: only what a worker has. It shares tsconfig.json's options, and its output.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "WebWorker"]
+  },
+  "include": ["src/worker.ts"],
+  "exclude": []
+}

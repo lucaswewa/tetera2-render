@@ -14,6 +14,17 @@ crate-type = ["cdylib"]
 [dependencies]
 tetera2-render.workspace = true
 wasm-bindgen.workspace = true
+wgpu = { workspace = true, features = ["webgpu"] }
+
+# The worker itself, which only the wasm has: natively, only its lifecycle builds, for its tests.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "DedicatedWorkerGlobalScope",
+    "MessageEvent",
+    "OffscreenCanvas",
+] }
 
 [lints]
 workspace = true

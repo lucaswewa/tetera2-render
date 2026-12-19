@@ -1,9 +1,22 @@
-//! The renderer's wasm entry, which the package's worker loads (tetera2's ADR-0001, decision 2). It
-//! will hold the worker's side of the message API, the OffscreenCanvas surface, the scene
-//! subscription and the chunk fetcher. For now it only tells the worker the renderer's version.
+//! The renderer's wasm entry, which the package's worker loads (tetera2's ADR-0001, decision 2): the
+//! worker's side of the message API, and the OffscreenCanvas it draws on with WebGPU. Later, the
+//! scene subscription and the chunk fetcher too.
 //!
-//! It builds natively too, so that the workspace's checks and tests cover it: there, wasm-bindgen's
-//! exports are plain functions.
+//! - `messages` and `lifecycle` are the message loop's logic. They have no platform, so they build
+//!   natively too, for their tests.
+//! - `worker` is the loop itself, and `gpu` the device and the canvas. They build only for the
+//!   wasm, which the gate's wasm32 clippy checks, and the page's specs test.
+
+// Natively, only their tests use them.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod lifecycle;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod messages;
+
+#[cfg(target_arch = "wasm32")]
+mod gpu;
+#[cfg(target_arch = "wasm32")]
+mod worker;
 
 use wasm_bindgen::prelude::wasm_bindgen;
 

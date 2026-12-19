@@ -2,35 +2,71 @@
  * `@tetera2/render`: tetera2's renderer, which runs in a Web Worker of its own and draws with WebGPU
  * on an OffscreenCanvas (tetera2's ADR-0001). The page and the worker talk only in messages
  * (`messages.ts`), and in tetera2 only `viewport/` uses this package (ADR-0005).
+ *
+ * The renderer makes its own canvas, in an element that the page gives it. A canvas hands its
+ * control to a worker only once, and after the browser's GPU process restarts, the canvas it drew
+ * on never shows a frame again. So after a lost device, the renderer replaces its canvas with a
+ * fresh one, and starts again on that.
  */
 
-import type { FromRenderer } from './messages.js'
+import type { FromRenderer, Size, ToRenderer } from './messages.js'
 
-export type { FromRenderer } from './messages.js'
+export type { FromRenderer, Size, ToRenderer } from './messages.js'
 
-/** A renderer whose worker has started, with its wasm loaded. */
+/** What the renderer tells the page as it draws. Each is optional. */
+export interface RendererEvents {
+  /** Drawing has started: first before `startRenderer` resolves, then on each fresh canvas. */
+  readonly started?: () => void
+  /** A frame is drawn, at this size in device pixels. */
+  readonly frame?: (width: number, height: number) => void
+  /** The GPU device was lost. The renderer starts again on a fresh canvas. */
+  readonly deviceLost?: (message: string) => void
+  /** Something failed after the start. When it was a start again, nothing draws. */
+  readonly error?: (message: string) => void
+}
+
+/** A renderer, drawing on its canvas. */
 export interface Renderer {
   /** The renderer's version, as its worker reported it. */
   readonly version: string
-  /** Stops the worker, and with it the renderer. */
-  terminate(): void
+  /** Stops drawing, gives up the GPU device, and removes the canvas. */
+  stop(): Promise<void>
 }
 
 /**
- * Starts the renderer's worker, and resolves once its wasm is loaded. It rejects, with the worker
- * stopped, when the worker's script or its wasm can't be fetched or compiled.
+ * Starts the renderer in `container`, which it fills with a canvas. Give the container a size of
+ * its own: the canvas takes it, in device pixels, so that it stays sharp at any zoom.
+ *
+ * It resolves once the first frame is drawn. It rejects, with the worker stopped and the canvas
+ * removed, when the worker's script or its wasm can't be loaded, or the GPU can't be opened.
  */
-export function startRenderer(): Promise<Renderer> {
+export async function startRenderer(
+  container: HTMLElement,
+  events: RendererEvents = {},
+): Promise<Renderer> {
   // The form that bundlers such as Vite recognise, so they build the worker and its wasm too.
   const worker = new Worker(new URL('./worker.js', import.meta.url), {
     type: 'module',
     name: 'tetera2-render',
   })
+  const version = await ready(worker)
+  const renderer = new WorkerRenderer(worker, version, container, events)
+  try {
+    await renderer.firstStart
+  } catch (e) {
+    await renderer.stop()
+    throw e
+  }
+  return renderer
+}
+
+/** Waits for the worker's `ready`. It rejects, with the worker terminated, if it doesn't load. */
+function ready(worker: Worker): Promise<string> {
   return new Promise((resolve, reject) => {
-    // Until the worker has started: later messages and errors belong to the renderer's own loop.
-    const starting = new AbortController()
+    // Until the worker is ready: its later messages and errors are the renderer's.
+    const loading = new AbortController()
     const fail = (reason: string) => {
-      starting.abort()
+      loading.abort()
       worker.terminate()
       reject(new Error(`The renderer's worker didn't start: ${reason}`))
     }
@@ -39,13 +75,13 @@ export function startRenderer(): Promise<Renderer> {
       (event: MessageEvent<FromRenderer>) => {
         const message = event.data
         if (message.type === 'ready') {
-          starting.abort()
-          resolve({ version: message.version, terminate: () => worker.terminate() })
-        } else {
+          loading.abort()
+          resolve(message.version)
+        } else if (message.type === 'error') {
           fail(message.message)
         }
       },
-      { signal: starting.signal },
+      { signal: loading.signal },
     )
     // A script that can't be fetched or parsed is an `Event`; an exception it throws an
     // `ErrorEvent`.
@@ -54,7 +90,153 @@ export function startRenderer(): Promise<Renderer> {
       (event: Event) => {
         fail(event instanceof ErrorEvent ? event.message : 'its script could not be loaded')
       },
-      { signal: starting.signal },
+      { signal: loading.signal },
     )
   })
+}
+
+class WorkerRenderer implements Renderer {
+  readonly version: string
+  /** Settles on the first `started`, or the first start's `error`. */
+  readonly firstStart: Promise<void>
+  readonly #worker: Worker
+  readonly #container: HTMLElement
+  readonly #events: RendererEvents
+  #canvas: Canvas
+  /** While the first start runs: it settles `firstStart`. */
+  #starting: { resolve: () => void; reject: (error: Error) => void } | undefined
+  #stopping: Promise<void> | undefined
+  #stopped: (() => void) | undefined
+  /** The worker threw: its wasm can't be trusted to answer, even `stop`. */
+  #broken = false
+
+  constructor(worker: Worker, version: string, container: HTMLElement, events: RendererEvents) {
+    this.version = version
+    this.#worker = worker
+    this.#container = container
+    this.#events = events
+    this.firstStart = new Promise((resolve, reject) => {
+      this.#starting = { resolve, reject }
+    })
+    worker.addEventListener('message', (event: MessageEvent<FromRenderer>) => {
+      this.#receive(event.data)
+    })
+    // An exception the worker didn't catch: the wasm panicked, say, after its own message.
+    worker.addEventListener('error', (event: ErrorEvent) => {
+      this.#broken = true
+      this.#fail(`The renderer's worker failed: ${event.message}`)
+      this.#stopped?.()
+    })
+    this.#canvas = this.#newCanvas()
+  }
+
+  stop(): Promise<void> {
+    this.#stopping ??= new Promise<void>((resolve) => {
+      if (this.#broken) {
+        resolve()
+      } else {
+        this.#stopped = resolve
+        this.#post({ type: 'stop' })
+      }
+    }).then(() => {
+      this.#worker.terminate()
+      this.#canvas.remove()
+    })
+    return this.#stopping
+  }
+
+  /** A canvas in the container, whose first size starts the worker on it. */
+  #newCanvas(): Canvas {
+    return new Canvas(this.#container, (message, transfer) => {
+      this.#post(message, transfer)
+    })
+  }
+
+  #post(message: ToRenderer, transfer: Transferable[] = []): void {
+    this.#worker.postMessage(message, transfer)
+  }
+
+  #receive(message: FromRenderer): void {
+    switch (message.type) {
+      case 'started':
+        this.#starting?.resolve()
+        this.#starting = undefined
+        this.#events.started?.()
+        break
+      case 'frame':
+        this.#events.frame?.(message.width, message.height)
+        break
+      case 'device-lost':
+        this.#events.deviceLost?.(message.message)
+        if (this.#stopping === undefined) {
+          this.#canvas.remove()
+          this.#canvas = this.#newCanvas()
+        }
+        break
+      case 'error':
+        this.#fail(message.message)
+        break
+      case 'stopped':
+        this.#stopped?.()
+        break
+      case 'ready':
+        break
+    }
+  }
+
+  #fail(message: string): void {
+    if (this.#starting === undefined) {
+      this.#events.error?.(message)
+    } else {
+      this.#starting.reject(new Error(`The renderer couldn't start: ${message}`))
+      this.#starting = undefined
+    }
+  }
+}
+
+/**
+ * A canvas that fills its container, whose control goes to the worker. Its first size goes with it,
+ * in `start`, and each size after that in `resize`.
+ */
+class Canvas {
+  readonly #element: HTMLCanvasElement
+  readonly #observer: ResizeObserver
+
+  constructor(
+    container: HTMLElement,
+    post: (message: ToRenderer, transfer?: Transferable[]) => void,
+  ) {
+    const element = document.createElement('canvas')
+    element.style.display = 'block'
+    element.style.width = '100%'
+    element.style.height = '100%'
+    container.append(element)
+    let offscreen: OffscreenCanvas | undefined = element.transferControlToOffscreen()
+    // The device-pixel box is the canvas's size in the screen's own pixels, whatever the display's
+    // scale or the page's zoom; the observer reports it again when either changes.
+    this.#observer = new ResizeObserver(([entry]) => {
+      const box = entry?.devicePixelContentBoxSize[0]
+      if (box === undefined) {
+        return
+      }
+      const size: Size = {
+        width: box.inlineSize,
+        height: box.blockSize,
+        devicePixelRatio: window.devicePixelRatio,
+      }
+      if (offscreen === undefined) {
+        post({ type: 'resize', size })
+      } else {
+        post({ type: 'start', canvas: offscreen, size }, [offscreen])
+        offscreen = undefined
+      }
+    })
+    this.#observer.observe(element, { box: 'device-pixel-content-box' })
+    this.#element = element
+  }
+
+  remove(): void {
+    this.#observer.disconnect()
+    this.#element.remove()
+  }
 }

@@ -15,7 +15,12 @@ Each part exists from R0.1, and starts its real work in the phase of [the plan](
 | `tetera2-render-native` | a headless build, for golden images on WARP; later the escape hatch, in the core's process | R2.2 |
 | `pkg/`, `@tetera2/render` | the package: the wasm and wasm-bindgen's module for it, the worker's script, the glue the page calls, and their `.d.ts` | R2.1 |
 
-**The package's interface is messages only** (tetera2's [ADR-0001](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0001-three-tiers-and-the-renderer-in-the-page.md), decision 3), typed in `pkg/src/messages.ts`. So far `startRenderer()` starts the worker, which loads the wasm and answers `ready` with the renderer's version, or `error`. The messages that start, resize and stop the renderer come in R2.1.
+**The package's interface is messages only** (tetera2's [ADR-0001](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0001-three-tiers-and-the-renderer-in-the-page.md), decision 3), typed in `pkg/src/messages.ts`, and in Rust in `tetera2-render-web`'s `messages.rs`:
+
+- to the worker: `start` with a canvas and its size, `resize`, `stop`;
+- from it: `ready`, `started`, `frame` with its size, `device-lost`, `error`, `stopped`.
+
+`startRenderer(container)` wraps them. It fills the container with a canvas of its own, which follows the container's size in device pixels. After a lost device it replaces that canvas with a fresh one, because a canvas whose GPU process restarted never shows a frame again.
 
 ## What's here
 
@@ -75,7 +80,7 @@ Windows 11 on x86_64 only (CLAUDE.md).
 | `cargo xtask gate` | every check on the working tree: nothing from a local checkout in the lockfiles, formatting, clippy (native, and wasm32 for the page's crates), the Rust tests, cargo-deny, wasm-bindgen's version, then the package's lint, build and typecheck. `--e2e` adds the page's specs. Run it before each commit |
 | `cargo xtask ci` | CI, on this machine ([ADR-0006](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0006-local-ci-and-releases.md)): every check and the page's specs, on a fresh clone of the last commit after `npm ci`. Its summary, in `target/ci/runs/`, goes in the pull request |
 | `cargo xtask package` | the package, into `pkg/dist/`: the wasm in release, wasm-bindgen's module for it, and the glue and the worker compiled. `cd pkg; npm run build` runs it too |
-| `cargo xtask page` | the package, built, then the repository's page, served on a port the system picks and opened in the browser. It shows whether the renderer started, and its version |
+| `cargo xtask page` | the package, built, then the repository's page, served on a port the system picks and opened in the browser: the test triangle, which stays sharp as the window is resized or the page zoomed. The page shows the last frame's size in device pixels, and a log of what the renderer reported |
 | `cargo xtask e2e` | the page's specs: Playwright drives the worker in Edge, against the last build |
 | `cargo xtask release v0.1.0` | a release, on this machine: `ci`'s checks on a fresh clone of the tag, then the package's tarball, `tetera2-render-0.1.0.tgz`, and `SHA256SUMS`, into `dist/v0.1.0/`, for the owner to publish |
 | `cargo build -p tetera2-render-web --target wasm32-unknown-unknown` | the wasm alone |
@@ -85,4 +90,4 @@ CLAUDE.md says when to run which.
 
 ## Status
 
-A scaffold: the workspace and its rules (R0.1), then local CI and releases (R0.2). The worker loads the wasm and reports the renderer's version; nothing is drawn yet. The worker draws in R2.1.
+The workspace and its rules (R0.1), local CI and releases (R0.2), then the worker and its surface (R2.1). The worker draws a test triangle with WebGPU on its canvas, at the canvas's size in device pixels, and starts again on a fresh canvas after a lost device. Golden images on WARP come next, in R2.2.
