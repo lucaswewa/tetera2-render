@@ -26,5 +26,9 @@ rustc-ice-*.txt
 # The package's installed packages and its build: the wasm, its bindings and the compiled glue.
 node_modules/
 /pkg/dist/
-# What `npm pack` makes.
+# Playwright's results.
+/pkg/test-results/
+/pkg/playwright-report/
+# What `npm pack` makes, and `cargo xtask release` copies to dist/<tag>/.
 *.tgz
+/dist/

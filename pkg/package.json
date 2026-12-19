@@ -22,17 +22,17 @@
     "dist"
   ],
   "scripts": {
-    "build": "npm run clean && npm run build:wasm && npm run build:bindings && npm run build:glue",
-    "clean": "node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build:wasm": "cargo build --package tetera2-render-web --target wasm32-unknown-unknown --release --locked",
-    "build:bindings": "wasm-bindgen --target web --out-dir dist/wasm ../target/wasm32-unknown-unknown/release/tetera2_render_web.wasm",
+    "build": "cargo xtask package",
     "build:glue": "tsc --project tsconfig.json",
-    "typecheck": "tsc --project tsconfig.json --noEmit",
+    "typecheck": "tsc --project tsconfig.json --noEmit && tsc --project tsconfig.page.json",
     "lint": "eslint --max-warnings 0 . && prettier --check .",
-    "format": "prettier --write . && eslint --fix ."
+    "format": "prettier --write . && eslint --fix .",
+    "e2e": "playwright test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.64.1",
+    "@types/node": "^24.19.4",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "prettier": "^3.10.1",
