@@ -1,0 +1,57 @@
+# Working on tetera2-render
+
+`tetera2-render` is tetera2's renderer: Rust on wgpu with WGSL shaders, compiled to wasm and run in a Web Worker on an OffscreenCanvas, on WebGPU, and built natively for golden images on WARP. It also owns the data plane's client. It publishes the npm package `@tetera2/render` as a release tarball, and its crates by tag; [tetera2](https://github.com/lucaswewa/tetera2) uses its releases, pinned in its `web/package.json` ([ADR-0003](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0003-repositories-pins-and-deliverables.md)).
+
+- **The architecture** is in tetera2's [`docs/architecture.md`](https://github.com/lucaswewa/tetera2/blob/main/docs/architecture.md), and its decisions in tetera2's [`docs/adr/`](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/README.md). Checked out side by side, they are in `..\tetera2\docs\`.
+- **The plan,** this repository's phases, is tetera2's [`docs/plan/tetera2-render.md`](https://github.com/lucaswewa/tetera2/blob/main/docs/plan/tetera2-render.md), and [how phases work](https://github.com/lucaswewa/tetera2/blob/main/docs/plan/README.md#how-phases-work).
+- **A decision that changes the architecture** gets an ADR first, in tetera2's template's format, with the status "Proposed" until the owner accepts it: in tetera2's `docs/adr/` when it spans the repositories, otherwise in this repository's `docs/adr/`.
+
+## Delivering a change
+
+- **One branch and one pull request per change.** The owner approves every pull request before it is merged.
+  - Never merge without that approval.
+  - Never push to `main`, and never create a tag, without the owner's word.
+  - **A phase of the plan** is one such change: the branch `r2.3-short-name`, the title `R2.3: <title>`, its description as [how phases work](https://github.com/lucaswewa/tetera2/blob/main/docs/plan/README.md#how-phases-work) says.
+- **A change across repositories lands bottom-up:** the protocol first, then the renderer, then tetera2's pins.
+- **Nothing from a local checkout is committed:** no `[patch]` to a path in `Cargo.lock`, and no `file:` package in `pkg/package-lock.json`. A `[patch]` table in `C:\repos\.cargo\config.toml` works on two repositories at once, and stays out of every commit.
+
+## Rules
+
+- **Platforms.** Windows 11 on x86_64, natively; in the page, WebView2, Chrome and Edge (tetera2's ADR-0001, decision 7).
+- **CI and releases run on the owner's machine,** not on GitHub (tetera2's [ADR-0006](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0006-local-ci-and-releases.md)). GitHub runs no workflow; don't add one.
+- **Line endings.** The repository stores LF.
+- **Unsafe code** is forbidden in the workspace (`unsafe_code = "forbid"`).
+- **The crates** (README.md):
+  - `tetera2-render` has no platform code, and builds for both targets;
+  - `tetera2-render-web` is the only entry for the page, and `tetera2-render-native` the only native one;
+  - the renderer never depends on the core (ADR-0003).
+- **The package's interface is messages only** (tetera2's ADR-0001, decision 3). Their types are in `pkg/src/messages.ts`; a change to them is a change to tetera2's `viewport/`, its only user.
+- **Tests:**
+  - wait for a condition, never a fixed time;
+  - give each test its own folder and port: port 0, or a temporary directory.
+
+## Dependencies
+
+- **Licences** must be on deny.toml's list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0 or Unlicense. Anything else, MPL-2.0 included, needs the owner's decision, recorded under `exceptions` in deny.toml for the one crate that needs it.
+- **Use versions at least two weeks old.**
+  - npm, in `pkg/`: `npm install --before=<the date two weeks ago>`.
+  - Cargo: `cargo update -p <crate> --precise <version>` back to the newest version old enough, for each crate that is newer.
+  - An advisory that only a newer version fixes goes to the owner: wait, or take the newer version.
+- **wasm-bindgen** is pinned exactly (`=`) in the workspace's `Cargo.toml`, because the package's build runs wasm-bindgen's CLI at the same version (README.md, Setting up). The two change together, in one pull request.
+- **tetera2-protocol** is a git dependency by tag, added to `allow-git` in deny.toml.
+- **Name each new dependency** in the pull request, with what it is for.
+
+## Checks
+
+Until R0.2 brings `cargo xtask gate` and `cargo xtask ci` (tetera2's ADR-0006), run the gate's steps by hand before each commit, on the working tree, stopping at the first failure:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --exclude tetera2-render-native --target wasm32-unknown-unknown --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny --locked --log-level error check
+cd pkg; npm ci; npm run build; npm run lint; npm run typecheck
+```
+
+`typecheck` needs the build first, for wasm-bindgen's `.d.ts`. Paste the results into the pull request's description.
