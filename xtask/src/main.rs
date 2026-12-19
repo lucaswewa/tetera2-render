@@ -4,6 +4,7 @@
 mod ci;
 mod exec;
 mod gate;
+mod goldens;
 mod package;
 mod page;
 mod release;
@@ -27,6 +28,8 @@ cargo xtask <command>
                           its own and opened in the browser, until Ctrl+C
   e2e                     Playwright's specs of the page, in Edge, against the package's last
                           build
+  goldens                 the golden images, drawn again on WARP and written over the
+                          committed ones, for a change to the renderer's output on purpose
   release <tag>           a release on this machine: on a fresh clone of the tag, every
                           check, then the package's tarball and SHA256SUMS, into dist/<tag>/,
                           for the owner to publish
@@ -46,6 +49,7 @@ fn main() -> ExitCode {
         ["package"] => package::build(&root),
         ["page"] => page::open(&root),
         ["e2e"] => page::e2e(&root),
+        ["goldens"] => goldens::write(&root),
         // The tag's own xtask, run by `release` in its clone.
         ["release", "--in-clone", out, tag] => release::in_clone(&root, Path::new(out), tag),
         ["release", tag] if !tag.starts_with('-') => release::run(&root, tag),

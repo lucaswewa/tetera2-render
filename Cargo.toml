@@ -18,6 +18,10 @@ publish = false
 js-sys = "0.3.107"
 # wgpu's own, for the shaders' tests.
 naga = { version = "30.0.2", features = ["wgsl-in"] }
+# The golden images' files.
+png = "0.18.1"
+# Waits for wgpu's futures natively, where they don't need an event loop.
+pollster = "1.0.3"
 sha2 = "0.11.3"
 tetera2-render = { path = "crates/tetera2-render" }
 toml = "1.2.3"
