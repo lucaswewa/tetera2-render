@@ -3,9 +3,9 @@
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    // Only what a worker has. The glue in the page uses nothing more, so it never touches the DOM:
-    // the page hands it what it needs.
-    "lib": ["ES2023", "WebWorker"],
+    // The page's side of the glue, which makes the canvas: the DOM. The worker's script has a
+    // program of its own, tsconfig.worker.json, with only what a worker has.
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": [],
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -20,5 +20,6 @@
     // wasm-bindgen writes its module into `dist/wasm/`; `src/worker.ts` imports it as `./wasm/`.
     "rootDirs": ["src", "dist"]
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/worker.ts"]
 }

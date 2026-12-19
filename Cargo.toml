@@ -14,11 +14,20 @@ publish = false
 
 # Versions at least two weeks old when they were chosen (CLAUDE.md, Dependencies).
 [workspace.dependencies]
+# The versions of wasm-bindgen's, for its 0.2.130.
+js-sys = "0.3.107"
+# wgpu's own, for the shaders' tests.
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 sha2 = "0.11.3"
 tetera2-render = { path = "crates/tetera2-render" }
 toml = "1.2.3"
 # Exactly this version: the package's build runs wasm-bindgen's CLI at the same one (CLAUDE.md).
 wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = "0.3.107"
+# With no backend: each crate that draws names its own, WebGPU in the page and DX12 natively.
+# 31.0.0 is two weeks old, but it needs wgpu-sync 31.0.1, which is a day younger.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

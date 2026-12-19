@@ -3,7 +3,13 @@
 //! natively: `tetera2-render-web` runs it in a Web Worker on WebGPU, and `tetera2-render-native`
 //! headless on WARP.
 //!
-//! For now it only has a version. It starts drawing in R2.1.
+//! So far it draws a test scene, a clear and a triangle, on any view the platform gives it.
+
+mod size;
+mod triangle;
+
+pub use size::Size;
+pub use triangle::{CLEAR, Srgb, TRIANGLE, TestTriangle};
 
 /// The renderer's version: the workspace's, which every crate and the package share, and which the
 /// release's tag names, `v<version>`.

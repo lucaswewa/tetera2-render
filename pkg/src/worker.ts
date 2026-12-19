@@ -1,20 +1,29 @@
 /**
- * The renderer's worker script: it loads the wasm, then tells the page whether it's ready. R2.1
- * gives it a message loop and a canvas.
+ * The renderer's worker script: it loads the wasm, whose message loop then answers the page. Only
+ * a wasm that fails to load is reported from here.
  */
 
 import type { FromRenderer } from './messages.js'
 // wasm-bindgen's module for `tetera2-render-web`, which the build writes into `dist/wasm/`.
-import init, { version } from './wasm/tetera2_render_web.js'
+import init, { run } from './wasm/tetera2_render_web.js'
 
-function tell(message: FromRenderer): void {
-  postMessage(message)
+/** Loads the wasm, or tells the page why it couldn't, which then terminates the worker. */
+async function load(): Promise<boolean> {
+  try {
+    // The wasm is fetched beside wasm-bindgen's module, from `import.meta.url`.
+    await init()
+    return true
+  } catch (e) {
+    const message: FromRenderer = {
+      type: 'error',
+      message: e instanceof Error ? e.message : String(e),
+    }
+    postMessage(message)
+    return false
+  }
 }
 
-try {
-  // The wasm is fetched beside wasm-bindgen's module, from `import.meta.url`.
-  await init()
-  tell({ type: 'ready', version: version() })
-} catch (e) {
-  tell({ type: 'error', message: e instanceof Error ? e.message : String(e) })
+if (await load()) {
+  // The wasm takes over the worker's messages, and says `ready`.
+  run()
 }
