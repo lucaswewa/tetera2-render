@@ -12,18 +12,27 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+serde_json.workspace = true
+tetera2-protocol.workspace = true
 tetera2-render.workspace = true
 wasm-bindgen.workspace = true
 wgpu = { workspace = true, features = ["webgpu"] }
 
-# The worker itself, which only the wasm has: natively, only its lifecycle builds, for its tests.
+# The worker itself, which only the wasm has: natively, only its logic builds, for its tests.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
+    "CloseEvent",
     "DedicatedWorkerGlobalScope",
+    "Headers",
     "MessageEvent",
     "OffscreenCanvas",
+    "Request",
+    "RequestInit",
+    "Response",
+    "WebSocket",
+    "WorkerGlobalScope",
 ] }
 
 [lints]

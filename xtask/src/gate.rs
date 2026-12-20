@@ -12,6 +12,9 @@ use crate::steps::{self, Step};
 /// The step that builds the package, which its typecheck and the page's specs need.
 const BUILD: &str = "pkg: build, the wasm and the glue";
 
+/// The step that fetches the pinned core, which the page's specs follow.
+const CORE: &str = "the pinned core: fetched and checked";
+
 /// The gate's steps for the repository at `root`, with the page's specs if `e2e`. Each step of
 /// the package's starts with `pkg:`.
 pub fn checks(root: &Path, e2e: bool) -> Vec<Step> {
@@ -81,8 +84,11 @@ pub fn checks(root: &Path, e2e: bool) -> Vec<Step> {
         Step::run("pkg: typecheck", npm("typecheck")).needing(BUILD),
     ];
     if e2e {
+        steps.push(Step::run(CORE, exec::xtask(root, "fetch")));
         steps.push(
-            Step::run("pkg: the page's specs, in Edge", exec::xtask(root, "e2e")).needing(BUILD),
+            Step::run("pkg: the page's specs, in Edge", exec::xtask(root, "e2e"))
+                .needing(BUILD)
+                .needing(CORE),
         );
     }
     steps

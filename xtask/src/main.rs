@@ -3,6 +3,7 @@
 
 mod ci;
 mod exec;
+mod fetch;
 mod gate;
 mod goldens;
 mod package;
@@ -24,10 +25,13 @@ cargo xtask <command>
                           and a summary for the pull request in target/ci/runs/
   package                 the package, into pkg/dist/: the wasm, wasm-bindgen's module for
                           it, the glue and their .d.ts. `npm run build` in pkg/ runs it
-  page                    the package, built, then the repository's page, served on a port of
-                          its own and opened in the browser, until Ctrl+C
+  page [--core]           the package, built, then the repository's page, served on a port of
+                          its own and opened in the browser, until Ctrl+C; --core serves it
+                          from the pinned core, which the page then follows
   e2e                     Playwright's specs of the page, in Edge, against the package's last
-                          build
+                          build and the pinned core
+  fetch                   the pinned core's server (pins.toml), downloaded into target/xtask/
+                          and checked, unless it already is
   goldens                 the golden images, drawn again on WARP and written over the
                           committed ones, for a change to the renderer's output on purpose
   release <tag>           a release on this machine: on a fresh clone of the tag, every
@@ -48,7 +52,9 @@ fn main() -> ExitCode {
         ["ci", commit] if !commit.starts_with('-') => ci::run(&root, Some(commit)),
         ["package"] => package::build(&root),
         ["page"] => page::open(&root),
+        ["page", "--core"] => page::open_on_core(&root),
         ["e2e"] => page::e2e(&root),
+        ["fetch"] => fetch::run(&root),
         ["goldens"] => goldens::write(&root),
         // The tag's own xtask, run by `release` in its clone.
         ["release", "--in-clone", out, tag] => release::in_clone(&root, Path::new(out), tag),

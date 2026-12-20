@@ -7,11 +7,14 @@
  * control to a worker only once, and after the browser's GPU process restarts, the canvas it drew
  * on never shows a frame again. So after a lost device, the renderer replaces its canvas with a
  * fresh one, and starts again on that.
+ *
+ * Once connected to a core, the worker follows the core's scene itself, on a WebSocket of its own
+ * (ADR-0002, decision 4): it resumes after a lost connection, and the page is told what changed.
  */
 
-import type { FromRenderer, Size, ToRenderer } from './messages.js'
+import type { Core, FromRenderer, SceneUpdate, Size, ToRenderer } from './messages.js'
 
-export type { FromRenderer, Size, ToRenderer } from './messages.js'
+export type { Core, FromRenderer, SceneEntity, SceneUpdate, Size, ToRenderer } from './messages.js'
 
 /** What the renderer tells the page as it draws. Each is optional. */
 export interface RendererEvents {
@@ -21,15 +24,34 @@ export interface RendererEvents {
   readonly frame?: (width: number, height: number) => void
   /** The GPU device was lost. The renderer starts again on a fresh canvas. */
   readonly deviceLost?: (message: string) => void
-  /** Something failed after the start. When it was a start again, nothing draws. */
+  /**
+   * Something failed after the start. When it was a start again, nothing draws; when the core
+   * refused the subscription, nothing is followed until the next connect.
+   */
   readonly error?: (message: string) => void
+  /** The worker subscribes to the core's scene, since this version: `null` for a snapshot. */
+  readonly connecting?: (since: number | null) => void
+  /**
+   * The core's first answer is applied, at this version: a snapshot rebuilt the scene, or the
+   * subscription resumed.
+   */
+  readonly following?: (version: number, snapshot: boolean) => void
+  /** The scene changed, or only its version. */
+  readonly scene?: (update: SceneUpdate) => void
+  /** The socket to the core was lost. The worker subscribes again after a pause. */
+  readonly connectionLost?: (message: string) => void
 }
 
 /** A renderer, drawing on its canvas. */
 export interface Renderer {
   /** The renderer's version, as its worker reported it. */
   readonly version: string
-  /** Stops drawing, gives up the GPU device, and removes the canvas. */
+  /**
+   * Follows `core`'s scene: from a snapshot, then each change as it's made. Another connect
+   * replaces it, from a snapshot of its own.
+   */
+  connect(core: Core): void
+  /** Stops drawing and following the core, gives up the GPU device, and removes the canvas. */
   stop(): Promise<void>
 }
 
@@ -130,6 +152,10 @@ class WorkerRenderer implements Renderer {
     this.#canvas = this.#newCanvas()
   }
 
+  connect(core: Core): void {
+    this.#post({ type: 'connect', endpoint: core.endpoint, token: core.token })
+  }
+
   stop(): Promise<void> {
     this.#stopping ??= new Promise<void>((resolve) => {
       if (this.#broken) {
@@ -178,6 +204,18 @@ class WorkerRenderer implements Renderer {
         break
       case 'stopped':
         this.#stopped?.()
+        break
+      case 'connecting':
+        this.#events.connecting?.(message.since)
+        break
+      case 'following':
+        this.#events.following?.(message.version, message.snapshot)
+        break
+      case 'scene':
+        this.#events.scene?.(message)
+        break
+      case 'connection-lost':
+        this.#events.connectionLost?.(message.message)
         break
       case 'ready':
         break

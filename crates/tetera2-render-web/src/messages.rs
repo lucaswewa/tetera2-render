@@ -1,7 +1,10 @@
 //! The messages between the page and the worker, as Rust sees them. `pkg/src/messages.ts` has the
 //! same messages for the page; `worker.rs` turns one into the other.
 
-use tetera2_render::Size;
+use tetera2_protocol::Version;
+use tetera2_render::{Applied, Size};
+
+use crate::subscription::Core;
 
 /// A message from the page. `C` is the canvas: an `OffscreenCanvas` in the worker, and anything
 /// in the tests.
@@ -17,7 +20,10 @@ pub enum ToRenderer<C> {
     },
     /// The canvas has a new size, or a new device pixel ratio.
     Resize(Size),
-    /// Stop drawing, for good: the page terminates the worker once it's told.
+    /// Follow this core's scene, from a snapshot: the first core, or another in place of the last.
+    Connect(Core),
+    /// Stop drawing, and following the core, for good: the page terminates the worker once it's
+    /// told.
     Stop,
 }
 
@@ -44,13 +50,43 @@ pub enum FromRenderer {
         /// The browser's reason.
         message: String,
     },
-    /// Something failed. After a failed start, nothing draws until the next start.
+    /// Something failed. After a failed start, nothing draws until the next start; after the core
+    /// refused the subscription, nothing is followed until the next connect.
     Error {
         /// What failed.
         message: String,
     },
     /// Drawing has stopped, and the device is given up.
     Stopped,
+    /// The worker opens a socket to the core, and subscribes to its scene since this version:
+    /// `None` for a snapshot.
+    Connecting {
+        /// The last version applied, if the subscription resumes from it.
+        since: Option<Version>,
+    },
+    /// The core's first answer to a subscription is applied: a snapshot, or the changes since the
+    /// last version applied. Changes then come as they're made.
+    Following {
+        /// The scene's version.
+        version: Version,
+        /// Whether a snapshot rebuilt the scene, rather than the subscription resuming.
+        snapshot: bool,
+    },
+    /// The scene changed, or only its version: what a snapshot or a batch of changes did, in all.
+    Scene {
+        /// Its version.
+        version: Version,
+        /// How many entities it has.
+        entities: usize,
+        /// What changed.
+        applied: Applied,
+    },
+    /// The socket to the core was lost: the worker subscribes again after a pause, since the last
+    /// version applied.
+    ConnectionLost {
+        /// Why, for people.
+        message: String,
+    },
 }
 
 /// A size from the page, whose numbers are JavaScript's: any number at all. Its pixels are

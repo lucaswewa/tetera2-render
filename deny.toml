@@ -9,7 +9,24 @@ all-features = true
 
 [advisories]
 # Each ignored advisory needs the owner's word, and its reason beside it.
-ignore = []
+ignore = [
+    # serde_json before 1.0.157: three advisories, all fixed by 1.0.157, released on 2026-12-07.
+    # The two-week rule (CLAUDE.md, Dependencies) holds the lock at 1.0.154 until 2026-12-21, when
+    # serde_json is bumped and the three entries dropped, as in tetera2-core and tetera2. The
+    # owner approved the three ignores on 2026-12-19, in R2.3. The renderer reads JSON only from
+    # the core it follows: the subscription's messages, and the snapshots it fetches.
+    # - A `RawValue` deserialized from a `Map` can hold what isn't one JSON value. The renderer
+    #   never deserializes a `RawValue`.
+    { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue from a Map; never deserialized in the renderer; until 1.0.157 is two weeks old, 2026-12-21" },
+    # - With `raw_value` on, deeply nested JSON can overflow the stack as a `Value` is parsed: a
+    #   denial of service. The renderer has `raw_value` off, and reads its protocol's types, not a
+    #   `Value`.
+    { id = "RUSTSEC-2026-0650", reason = "serde_json Value nesting with raw_value; raw_value is off in the renderer; until 1.0.157 is two weeks old, 2026-12-21" },
+    # - JSON text deserialized straight into a map with `bool` keys, a key beginning with a
+    #   character beyond ASCII, makes an error message that isn't UTF-8: undefined behaviour.
+    #   Fixed in 1.0.156, released on 2026-12-06. The protocol's maps have text keys.
+    { id = "RUSTSEC-2026-0659", reason = "serde_json bool map keys from JSON text; no such map in the renderer; until 1.0.157 is two weeks old, 2026-12-21" },
+]
 
 [licenses]
 # Permissive licences, tetera2's list. Anything else goes to the owner, and is added under
@@ -45,6 +62,6 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# tetera2-protocol joins by git tag when the renderer first depends on it, in R2.3 (tetera2's
-# ADR-0003).
-allow-git = []
+# tetera2-protocol joins by git tag, from R2.3 (tetera2's ADR-0003). It has no licence yet and
+# isn't published, so `[licenses.private]` skips it, as it does the workspace's own crates.
+allow-git = ["https://github.com/lucaswewa/tetera2-protocol"]

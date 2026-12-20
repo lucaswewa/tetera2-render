@@ -1,10 +1,10 @@
-//! The worker's message loop: each message from the page decoded, given to the lifecycle, and its
-//! answers posted back. The starts it asks for run as tasks of their own, since a device is
-//! asynchronous to get.
+//! The worker's message loop: each message from the page decoded, given to the lifecycle, or for a
+//! connect to the subscription (`socket.rs`), and their answers posted back. The starts it asks for
+//! run as tasks of their own, since a device is asynchronous to get.
 
 use std::cell::RefCell;
 
-use js_sys::{Object, Reflect};
+use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, OffscreenCanvas};
@@ -12,6 +12,8 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, OffscreenCanvas};
 use crate::gpu::Gpu;
 use crate::lifecycle::{Attempt, Lifecycle, Start};
 use crate::messages::{FromRenderer, ToRenderer, size_from_page};
+use crate::socket;
+use crate::subscription::Core;
 
 thread_local! {
     /// The worker's lifecycle. A worker has one thread, and wgpu's callbacks must be `Send`, so
@@ -39,9 +41,13 @@ pub fn run() {
 
 fn receive(data: &JsValue) {
     let message = match decode(data) {
+        Ok(ToRenderer::Connect(core)) => return socket::connect(core),
         Ok(message) => message,
         Err(message) => return post(&FromRenderer::Error { message }),
     };
+    if matches!(message, ToRenderer::Stop) {
+        socket::stop();
+    }
     let (start, answers) = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.message(message));
     answers.iter().for_each(post);
     if let Some(Start { attempt, canvas }) = start {
@@ -65,7 +71,8 @@ pub(crate) fn gpu_error(attempt: Attempt, message: String) {
     answers.iter().for_each(post);
 }
 
-fn scope() -> DedicatedWorkerGlobalScope {
+/// The worker's global scope.
+pub(crate) fn scope() -> DedicatedWorkerGlobalScope {
     js_sys::global().unchecked_into()
 }
 
@@ -83,6 +90,19 @@ fn decode(data: &JsValue) -> Result<ToRenderer<OffscreenCanvas>, String> {
             Ok(ToRenderer::Start { canvas, size })
         }
         "resize" => Ok(ToRenderer::Resize(size(&field(data, "size")?)?)),
+        "connect" => {
+            let endpoint = field(data, "endpoint")?
+                .as_string()
+                .ok_or("A connect's endpoint isn't a string")?;
+            let token = field(data, "token")?;
+            let token = if token.is_undefined() || token.is_null() {
+                None
+            } else {
+                let token = token.as_string();
+                Some(token.ok_or("A connect's token isn't a string")?)
+            };
+            Ok(ToRenderer::Connect(Core::new(&endpoint, token.as_deref())?))
+        }
         "stop" => Ok(ToRenderer::Stop),
         other => Err(format!("The renderer has no message {other:?}")),
     }
@@ -109,7 +129,7 @@ fn size(value: &JsValue) -> Result<tetera2_render::Size, String> {
 }
 
 /// Posts a message to the page, as `messages.ts` has it.
-fn post(message: &FromRenderer) {
+pub(crate) fn post(message: &FromRenderer) {
     let object = Object::new();
     let set = |name: &str, value: JsValue| {
         // Setting a property of a plain object can't fail.
@@ -135,9 +155,50 @@ fn post(message: &FromRenderer) {
             "error"
         }
         FromRenderer::Stopped => "stopped",
+        FromRenderer::Connecting { since } => {
+            let since = since.map_or(JsValue::NULL, |since| number(since.get()));
+            set("since", since);
+            "connecting"
+        }
+        FromRenderer::Following { version, snapshot } => {
+            set("version", number(version.get()));
+            set("snapshot", JsValue::from_bool(*snapshot));
+            "following"
+        }
+        FromRenderer::Scene {
+            version,
+            entities,
+            applied,
+        } => {
+            set("version", number(version.get()));
+            set("entities", JsValue::from_f64(*entities as f64));
+            let added = applied.added.iter().map(|(id, kind)| {
+                let entity = Object::new();
+                let _ = Reflect::set(&entity, &"id".into(), &number(id.get()));
+                let _ = Reflect::set(&entity, &"kind".into(), &JsValue::from_str(kind));
+                JsValue::from(entity)
+            });
+            set("added", added.collect::<Array>().into());
+            let ids = |ids: &[tetera2_protocol::EntityId]| {
+                ids.iter().map(|id| number(id.get())).collect::<Array>()
+            };
+            set("removed", ids(&applied.removed).into());
+            set("changed", ids(&applied.changed).into());
+            "scene"
+        }
+        FromRenderer::ConnectionLost { message } => {
+            set("message", JsValue::from_str(message));
+            "connection-lost"
+        }
     };
     set("type", JsValue::from_str(kind));
     // Only a value that can't be cloned fails to post, and these are strings and numbers. A panic
     // here would come straight back through the panic hook.
     let _ = scope().post_message(&object);
+}
+
+/// An id or a version as a JavaScript number, which holds it exactly: the protocol keeps them
+/// below 2^53.
+fn number(value: u64) -> JsValue {
+    JsValue::from_f64(value as f64)
 }

@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The scene's entities and changes, as the protocol has them.
+tetera2-protocol.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]

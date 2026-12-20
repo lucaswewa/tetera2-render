@@ -22,7 +22,13 @@ naga = { version = "30.0.2", features = ["wgsl-in"] }
 png = "0.18.1"
 # Waits for wgpu's futures natively, where they don't need an event loop.
 pollster = "1.0.3"
+# The subscription's JSON, read exactly as JavaScript reads it (tetera2-protocol's
+# docs/protocol.md, JSON). 1.0.154 has three advisories that deny.toml ignores until 1.0.157 is two
+# weeks old, on 2026-12-21.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
+# The data plane's messages, by the tag that the core's 0.2.0 speaks (tetera2's ADR-0003).
+tetera2-protocol = { git = "https://github.com/lucaswewa/tetera2-protocol", tag = "v0.1.1" }
 tetera2-render = { path = "crates/tetera2-render" }
 toml = "1.2.3"
 # Exactly this version: the package's build runs wasm-bindgen's CLI at the same one (CLAUDE.md).

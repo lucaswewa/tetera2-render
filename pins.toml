@@ -1,0 +1,14 @@
+# The releases of the other repositories that this commit is tested against (tetera2's ADR-0003).
+# The renderer depends on none of them to build: its one dependency of the owner's, tetera2-protocol,
+# is a git tag in Cargo.toml.
+#
+# `cargo xtask fetch` downloads each into target/xtask/, and checks it against the SHA-256 here.
+
+[core]
+# The server, which the page's specs follow, and which `cargo xtask page --core` serves the page
+# from.
+repository = "lucaswewa/tetera2-core"
+version = "0.2.0"
+# The SHA-256 of tetera2-server-<version>-x86_64-pc-windows-msvc.zip, as its release's SHA256SUMS
+# lists it.
+sha256 = "09b7d13cabfdd43e612c196824c431e60763378b8a91d4e9a0ccb9797eae6a52"
