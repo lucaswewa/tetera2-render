@@ -96,6 +96,8 @@ impl<S: Surface> Lifecycle<S> {
                 self.state = State::Stopped;
                 (None, vec![FromRenderer::Stopped])
             }
+            // The subscription's, which `worker.rs` gives it.
+            ToRenderer::Connect(_) => (None, vec![]),
         }
     }
 

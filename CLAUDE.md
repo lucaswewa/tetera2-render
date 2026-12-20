@@ -24,11 +24,11 @@
 - **The crates** (README.md):
   - `tetera2-render` has no platform code, and builds for both targets;
   - `tetera2-render-web` is the only entry for the page, and `tetera2-render-native` the only native one;
-  - the renderer never depends on the core (ADR-0003).
+  - the renderer never depends on the core (ADR-0003): the page's specs run against the core's release pinned in `pins.toml`, which `cargo xtask fetch` downloads and checks against the zip's SHA-256 there. A pull request that pins another release says so.
 - **The package's interface is messages only** (tetera2's ADR-0001, decision 3). Their types are in `pkg/src/messages.ts`, and in Rust in `tetera2-render-web`'s `messages.rs`; a change to them is a change to tetera2's `viewport/`, its only user.
 - **Tests:**
   - wait for a condition, never a fixed time;
-  - give each test its own folder and port: port 0, or a temporary directory;
+  - give each test its own folder and port: port 0, or a temporary directory. A spec that follows a core starts its own (`pkg/e2e/core.ts`);
   - **golden images:** the renderer's output is drawn on WARP and compared with the images committed in `crates/tetera2-render-native/tests/goldens/`. A test that fails saves what it drew and the difference beside its golden image, which git ignores. A change to the output made on purpose is drawn again with `cargo xtask goldens`, and the images are looked at in the diff before they're committed.
 
 ## Dependencies

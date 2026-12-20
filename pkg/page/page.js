@@ -2,6 +2,10 @@
 // The repository's own page: it starts the renderer from the package's build, as tetera2's
 // `viewport/` will, and shows what it reports. `cargo xtask page` serves and opens it, and
 // Playwright's specs, in e2e/, drive it.
+//
+// Connect follows a core's scene. A core must serve the page itself, with `--web-root`, since it
+// answers only its own pages and the desktop app's: `cargo xtask page --core` does, and opens the
+// page with `?connect`, which connects to the page's own origin at once.
 import { startRenderer } from '../dist/index.js'
 
 /** @param {string} id */
@@ -18,12 +22,46 @@ const status = element('renderer-status')
 const frame = element('frame')
 const stop = element('stop')
 const log = element('log')
+const core = element('core')
+const endpoint = element('endpoint')
+const token = element('token')
+const connect = element('connect')
+const subscription = element('subscription')
+const scene = element('scene')
+
+/** The lines the log keeps, the last ones. */
+const LINES = 500
 
 /** @param {string} line */
 function note(line) {
   const item = document.createElement('li')
   item.textContent = line
   log.append(item)
+  while (log.childElementCount > LINES) {
+    log.firstElementChild?.remove()
+  }
+}
+
+/** @param {number} n */
+function entities(n) {
+  return n === 1 ? '1 entity' : `${n} entities`
+}
+
+/**
+ * What a snapshot or a batch of changes did, in a line.
+ * @param {import('../dist/index.js').SceneUpdate} update
+ */
+function changed(update) {
+  const parts = [
+    ...update.added.map(({ id, kind }) => `entity ${id} added (${kind})`),
+    ...update.removed.map((id) => `entity ${id} removed`),
+    ...update.changed.map((id) => `entity ${id} changed`),
+  ]
+  return `Version ${update.version}: ${parts.length === 0 ? 'no entity changed' : parts.join('; ')}`
+}
+
+if (endpoint instanceof HTMLInputElement) {
+  endpoint.value = location.origin
 }
 
 try {
@@ -34,14 +72,44 @@ try {
     },
     deviceLost: (message) => note(`Device lost: ${message}`),
     error: (message) => note(`Error: ${message}`),
+    connecting: (since) => {
+      const line =
+        since === null ? 'Connecting, for a snapshot' : `Connecting, since version ${since}`
+      subscription.textContent = line.toLowerCase()
+      note(line)
+    },
+    following: (version, snapshot) => {
+      const how = snapshot ? 'from a snapshot' : 'resumed'
+      subscription.textContent = `following, ${how} at version ${version}`
+      note(`Following at version ${version}, ${how}`)
+    },
+    scene: (update) => {
+      scene.textContent = `version ${update.version}, ${entities(update.entities)}`
+      note(changed(update))
+    },
+    connectionLost: (message) => {
+      subscription.textContent = `lost: ${message}`
+      note(`Connection lost: ${message}`)
+    },
   })
   status.textContent = `Drawing, ${renderer.version}`
   stop.removeAttribute('disabled')
+  connect.removeAttribute('disabled')
+  core.addEventListener('submit', (event) => {
+    event.preventDefault()
+    /** @param {HTMLElement} field */
+    const typed = (field) => (field instanceof HTMLInputElement ? field.value.trim() : '')
+    renderer.connect({ endpoint: typed(endpoint), token: typed(token) || undefined })
+  })
+  if (new URLSearchParams(location.search).has('connect')) {
+    renderer.connect({ endpoint: location.origin })
+  }
   stop.addEventListener(
     'click',
     async () => {
       stop.setAttribute('disabled', '')
       await renderer.stop()
+      connect.setAttribute('disabled', '')
       status.textContent = 'Stopped'
     },
     { once: true },

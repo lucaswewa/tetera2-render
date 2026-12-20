@@ -17,11 +17,12 @@
         position: fixed;
         inset: 0;
       }
+      /* Left of the window's centre at any size, where the specs read the scene. */
       #panel {
         position: fixed;
         top: 12px;
         left: 12px;
-        max-width: 28em;
+        max-width: min(28em, calc(50vw - 48px));
         padding: 8px 12px;
         border-radius: 6px;
         background: rgb(0 0 0 / 45%);
@@ -35,6 +36,13 @@
       ol {
         margin: 4px 0;
       }
+      input {
+        font: inherit;
+      }
+      #log {
+        max-height: 40vh;
+        overflow-y: auto;
+      }
     </style>
     <script type="module" src="page.js"></script>
   </head>
@@ -44,8 +52,20 @@
       <h1>tetera2-render</h1>
       <p>The renderer: <output data-testid="renderer-status">Starting…</output></p>
       <p>Its last frame: <output data-testid="frame">none</output></p>
+      <form data-testid="core">
+        <p>
+          <label>Core <input name="endpoint" data-testid="endpoint" size="22" /></label>
+          <label
+            >Token
+            <input name="token" data-testid="token" type="password" autocomplete="off" size="8"
+          /></label>
+          <button type="submit" data-testid="connect" disabled>Connect</button>
+        </p>
+      </form>
+      <p>Its subscription: <output data-testid="subscription">not connected</output></p>
+      <p>The scene: <output data-testid="scene">none</output></p>
       <button type="button" data-testid="stop" disabled>Stop</button>
-      <ol data-testid="log"></ol>
+      <ol id="log" data-testid="log"></ol>
     </div>
   </body>
 </html>

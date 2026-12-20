@@ -3,11 +3,14 @@
 //! natively: `tetera2-render-web` runs it in a Web Worker on WebGPU, and `tetera2-render-native`
 //! headless on WARP.
 //!
-//! So far it draws a test scene, a clear and a triangle, on any view the platform gives it.
+//! So far it draws a test scene, a clear and a triangle, on any view the platform gives it, and
+//! keeps the core's scene, which the worker follows, without drawing it yet ([`Scene`]).
 
+mod scene;
 mod size;
 mod triangle;
 
+pub use scene::{Applied, Disagreement, Scene};
 pub use size::Size;
 pub use triangle::{CLEAR, Srgb, TRIANGLE, TestTriangle};
 
