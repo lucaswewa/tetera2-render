@@ -17,8 +17,8 @@ Each part exists from R0.1, and starts its real work in the phase of [the plan](
 
 **The package's interface is messages only** (tetera2's [ADR-0001](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/0001-three-tiers-and-the-renderer-in-the-page.md), decision 3), typed in `pkg/src/messages.ts`, and in Rust in `tetera2-render-web`'s `messages.rs`:
 
-- to the worker: `start` with a canvas and its size, `resize`, `connect` with a core's endpoint and token, `stop`;
-- from it: `ready`, `started`, `frame` with its statistics, `device-lost`, `error`, `stopped`, for the core's scene `connecting`, `following`, `scene` and `connection-lost`, and for its chunks `chunks`, with the fetcher's statistics.
+- to the worker: `start` with a canvas and its size, `resize`, `connect` with a core's endpoint and token, `input` from the canvas, `fit`, `view` with a standard view, and `stop`;
+- from it: `ready`, `started`, `frame` with its statistics, `device-lost`, `error`, `stopped`, for the core's scene `connecting`, `following`, `scene` and `connection-lost`, for its chunks `chunks`, with the fetcher's statistics, and `camera`, where the camera is.
 
 `startRenderer(container)` wraps them. It fills the container with a canvas of its own, which follows the container's size in device pixels. After a lost device it replaces that canvas with a fresh one, because a canvas whose GPU process restarted never shows a frame again.
 
@@ -40,6 +40,23 @@ Each part exists from R0.1, and starts its real work in the phase of [the plan](
 - **The page can frame the scene too:** `fit()`, from where the camera looks, and `view()`, from a standard view: the front, the back, the left, the right, the top, the bottom, or the isometric view, from the front right, above.
 - **Until the camera is first moved, it frames the scene** from the isometric view, as the scene loads. Then it stays where it was put, across changes to the scene, a lost device and a reconnect. The page is told where it is in `camera`: with the first frame, and with each frame after it moved.
 
+## Using a release
+
+Each release is a tag, `v<version>`, with its GitHub release: [`CHANGELOG.md`](CHANGELOG.md) says what each holds.
+
+- **The package,** as the release's tarball, which its `SHA256SUMS` lists. npm records its integrity hash in the lockfile:
+
+  ```powershell
+  npm install https://github.com/lucaswewa/tetera2-render/releases/download/v0.1.0/tetera2-render-0.1.0.tgz
+  ```
+
+- **The crates,** as git dependencies on the tag:
+
+  ```toml
+  [dependencies]
+  tetera2-render = { git = "https://github.com/lucaswewa/tetera2-render", tag = "v0.1.0" }
+  ```
+
 ## What's here
 
 ```
@@ -52,6 +69,7 @@ pkg/e2e/                       Playwright's specs of the page, in Edge, and agai
 xtask/                         the gate, the package's build, the page's server, the pinned core's fetch, local CI and releases
 pins.toml                      the core's release that the specs run against, and its zip's SHA-256
 deny.toml                      cargo-deny's checks: the licences allowed, advisories, the sources of crates
+CHANGELOG.md                   what each release holds
 CLAUDE.md                      the rules for working here: delivering a change, dependencies, tests, checks
 ```
 
@@ -113,4 +131,4 @@ CLAUDE.md says when to run which.
 
 ## Status
 
-The workspace and its rules (R0.1), local CI and releases (R0.2), the worker and its surface (R2.1), golden images on WARP (R2.2), the scene client (R2.3), the chunk fetcher and the GPU cache (R2.4), meshes (R2.5), then orbit, pan and zoom (R2.6). The worker draws with WebGPU on its canvas, at the canvas's size in device pixels, and starts again on a fresh canvas after a lost device. Connected to a core, it follows its scene, and resumes after a lost connection; it fetches its meshes' chunks, uploads their clusters to the GPU, and draws the meshes lit, relative to the camera, only when something changes, and tells the page each frame's statistics. The canvas's input orbits, pans and zooms the camera in the worker, and the page can frame the scene from where the camera looks or from a standard view. Until it follows a scene, it draws a test triangle. Natively, the test triangle and fixture meshes are drawn on WARP and checked against committed images, the meshes the same a million units from the origin, and from each standard view. The first release, 0.1.0, comes next, in R2.7.
+The workspace and its rules (R0.1), local CI and releases (R0.2), the worker and its surface (R2.1), golden images on WARP (R2.2), the scene client (R2.3), the chunk fetcher and the GPU cache (R2.4), meshes (R2.5), orbit, pan and zoom (R2.6), then the first release, 0.1.0 (R2.7). The worker draws with WebGPU on its canvas, at the canvas's size in device pixels, and starts again on a fresh canvas after a lost device. Connected to a core, it follows its scene, and resumes after a lost connection; it fetches its meshes' chunks, uploads their clusters to the GPU, and draws the meshes lit, relative to the camera, only when something changes, and tells the page each frame's statistics. The canvas's input orbits, pans and zooms the camera in the worker, and the page can frame the scene from where the camera looks or from a standard view. Until it follows a scene, it draws a test triangle. Natively, the test triangle and fixture meshes are drawn on WARP and checked against committed images, the meshes the same a million units from the origin, and from each standard view. Spike 2, the renderer's performance, comes next, in R2.8, after tetera2's v0.2.0 (T2.8).
