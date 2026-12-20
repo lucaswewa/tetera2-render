@@ -1,9 +1,9 @@
 //! `release`: a tag's deliverables, built and checked on this machine (ADR-0006).
 //!
 //! On a fresh clone of the tag, the tag's own xtask checks that the tag names the workspace's
-//! version and runs every check as `ci` does. Only if all of that passed does it pack the
-//! package's build into `tetera2-render-<version>.tgz`, check what the tarball holds, and write
-//! the checksums. They are copied to `dist/<tag>/`. The crates need no asset: Cargo takes them
+//! version, which the CHANGELOG dates, and runs every check as `ci` does. Only if all of that
+//! passed does it pack the package's build into `tetera2-render-<version>.tgz`, check what the
+//! tarball holds, and write the checksums. They are copied to `dist/<tag>/`. The crates need no asset: Cargo takes them
 //! from the tag. Publishing is the owner's: pushing the tag and making the GitHub release.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use crate::exec;
 use crate::steps::Step;
 use crate::sums;
 
-const TAG: &str = "the tag names the workspace's version";
+const TAG: &str = "the tag names the workspace's version, which the CHANGELOG dates";
 const PACK: &str = "package: the tarball, by npm pack";
 const CONTENTS: &str = "package: the tarball holds the build, and nothing else";
 const SUMS: &str = "checksums: SHA256SUMS";
@@ -96,16 +96,44 @@ pub fn in_clone(root: &Path, out: &Path, tag: &str) -> Result<(), String> {
     ci::record(steps, out)
 }
 
-/// The tag must be `v` and the workspace's version: the tarball is named for the version.
+/// The tag must be `v` and the workspace's version: the tarball is named for the version. The
+/// CHANGELOG must date it.
 fn check_tag(root: &Path, tag: &str) -> Result<(), String> {
     let version = workspace_version(root)?;
-    if tag == format!("v{version}") {
+    if tag != format!("v{version}") {
+        return Err(format!(
+            "the tag {tag} isn't v{version}, the workspace's version (Cargo.toml)"
+        ));
+    }
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md"))
+        .map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    changelog_dates(&changelog, &version)
+}
+
+/// The CHANGELOG must have the version's section, dated, as Keep a Changelog heads it:
+/// `## [0.1.0] - 2026-12-20`.
+fn changelog_dates(changelog: &str, version: &str) -> Result<(), String> {
+    let heading = format!("## [{version}] - ");
+    let dated = changelog
+        .lines()
+        .filter_map(|line| line.strip_prefix(&heading))
+        .any(is_date);
+    if dated {
         Ok(())
     } else {
         Err(format!(
-            "the tag {tag} isn't v{version}, the workspace's version (Cargo.toml)"
+            "CHANGELOG.md has no section for {version}: `{heading}` then its date, YYYY-MM-DD"
         ))
     }
+}
+
+/// A date as `YYYY-MM-DD`: digits, with a dash after the year and the month.
+fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
 }
 
 /// The workspace's version, which every crate and the package take.
@@ -247,6 +275,8 @@ mod tests {
     fn the_tag_must_name_the_version() {
         let root = folder("tag");
         workspace(&root, "0.3.1");
+        let changelog = root.join("CHANGELOG.md");
+        std::fs::write(&changelog, "# Changelog\n\n## [0.3.1] - 2026-12-20\n").unwrap();
         assert_eq!(check_tag(&root, "v0.3.1"), Ok(()));
         assert!(
             check_tag(&root, "v0.3.2")
@@ -254,7 +284,44 @@ mod tests {
                 .contains("isn't v0.3.1")
         );
         assert!(check_tag(&root, "0.3.1").is_err());
+
+        // The CHANGELOG must date it too.
+        std::fs::write(&changelog, "# Changelog\n\n## [Unreleased]\n").unwrap();
+        assert!(
+            check_tag(&root, "v0.3.1")
+                .unwrap_err()
+                .contains("no section for 0.3.1")
+        );
+        std::fs::remove_file(&changelog).unwrap();
+        assert!(
+            check_tag(&root, "v0.3.1")
+                .unwrap_err()
+                .contains("CHANGELOG.md")
+        );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_changelog_must_date_the_version() {
+        let changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.3.1] - 2026-12-19\n\n### Added\n";
+        assert_eq!(changelog_dates(changelog, "0.3.1"), Ok(()));
+        for (changelog, version) in [
+            (changelog, "0.3.0"),
+            ("## [Unreleased]\n", "0.3.1"),
+            ("## [0.3.1]\n", "0.3.1"),
+            ("## [0.3.1] - soon\n", "0.3.1"),
+            ("## [0.3.1] - 2026-12-1\n", "0.3.1"),
+            ("## [0.3.1] - 2026/12/19\n", "0.3.1"),
+            ("### [0.3.1] - 2026-12-19\n", "0.3.1"),
+            ("## [0.3.10] - 2026-12-19\n", "0.3.1"),
+        ] {
+            assert!(
+                changelog_dates(changelog, version)
+                    .unwrap_err()
+                    .contains("no section for"),
+                "{changelog:?}"
+            );
+        }
     }
 
     #[test]

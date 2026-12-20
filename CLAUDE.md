@@ -68,9 +68,12 @@ tetera2's [ADR-0006](https://github.com/lucaswewa/tetera2/blob/main/docs/adr/000
 
 ## Releases
 
-tetera2's ADR-0006. Only with the owner's word, at each step:
+tetera2's ADR-0006.
 
-1. The owner tags the commit `v<version>`, the workspace's version in `Cargo.toml`, which `pkg/package.json` shares.
+- **A release's phase** is a pull request like any other. It moves the version in `Cargo.toml` and in `pkg/package.json`, with `npm version <version> --no-git-tag-version`: a test in `tetera2-render-web` holds them together. It gives `CHANGELOG.md` the version's section, dated.
+- **Then, only with the owner's word, at each step:**
+
+1. The owner tags the commit `v<version>`: the workspace's version in `Cargo.toml`, which `pkg/package.json` shares and `CHANGELOG.md` dates.
 2. Build and check the release on a fresh clone of the tag:
 
    ```powershell

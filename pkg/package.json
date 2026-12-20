@@ -1,6 +1,6 @@
 {
   "name": "@tetera2/render",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "tetera2's renderer in the page: Rust on wgpu, compiled to wasm, drawing with WebGPU in a Web Worker.",
   "repository": {
