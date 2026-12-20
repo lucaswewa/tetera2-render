@@ -126,3 +126,19 @@ test('what a lost data socket was fetching is asked for again on the next', asyn
   )
   await expect(line(page, 'Data socket open')).toHaveCount(2)
 })
+
+test('a stopped renderer says its clusters went with its device', async ({ page, core }) => {
+  await following(page, core)
+  const chunks = page.getByTestId('chunks')
+  await imported(core, 'import', await core.upload(TETRAHEDRON))
+  await expect(chunks).toHaveText(
+    '2 requested, 2 received, 0 cancelled, 0 cached; 0 in flight, 1 on the GPU',
+  )
+
+  await page.getByTestId('stop').click()
+  await expect(page.getByTestId('renderer-status')).toHaveText('Stopped')
+  await expect(line(page, 'Data socket closed')).toBeVisible()
+  await expect(chunks).toHaveText(
+    '2 requested, 2 received, 0 cancelled, 0 cached; 0 in flight, 0 on the GPU',
+  )
+})

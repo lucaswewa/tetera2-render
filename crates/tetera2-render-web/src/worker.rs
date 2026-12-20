@@ -55,8 +55,10 @@ fn receive(data: &JsValue) {
         socket::stop();
     }
     let (start, answers) = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.message(message));
-    answers.iter().for_each(post);
+    // The fetcher hears of the device first, so that its statistics reach the page before the
+    // answers do: after `stopped`, the page terminates the worker.
     device();
+    answers.iter().for_each(post);
     if let Some(Start { attempt, canvas }) = start {
         wasm_bindgen_futures::spawn_local(async move {
             let result = Gpu::start(canvas, attempt).await;
