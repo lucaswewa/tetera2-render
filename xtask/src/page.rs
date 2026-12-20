@@ -78,7 +78,7 @@ pub fn open_on_core(root: &Path) -> Result<(), String> {
     let page = format!("{url}page/?connect");
     println!("==> the page, following the core, at {page}: Ctrl+C stops both");
     println!("==> the core keeps its data in {}", data.display());
-    println!("==> a mesh to import, whose entity the page's log shows:");
+    println!("==> a mesh to import, whose entity the page's log shows, and its chunks' fetch:");
     println!("    curl.exe --data-binary \"@cube.ply\" {url}content/upload");
     println!(
         "    curl.exe -X POST {url}document/import -H \"Content-Type: application/json\" \

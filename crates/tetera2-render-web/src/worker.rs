@@ -1,6 +1,9 @@
 //! The worker's message loop: each message from the page decoded, given to the lifecycle, or for a
-//! connect to the subscription (`socket.rs`), and their answers posted back. The starts it asks for
-//! run as tasks of their own, since a device is asynchronous to get.
+//! connect to the subscription and the fetcher (`socket.rs`), and their answers posted back. The
+//! starts it asks for run as tasks of their own, since a device is asynchronous to get.
+//!
+//! The fetcher's clusters go to the GPU's cache on the device drawing, so the fetcher is told
+//! each time a device starts drawing, or the one drawing goes.
 
 use std::cell::RefCell;
 
@@ -8,6 +11,9 @@ use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, OffscreenCanvas};
+
+use tetera2_protocol::Handle;
+use tetera2_protocol::mesh::Contents;
 
 use crate::gpu::Gpu;
 use crate::lifecycle::{Attempt, Lifecycle, Start};
@@ -50,11 +56,13 @@ fn receive(data: &JsValue) {
     }
     let (start, answers) = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.message(message));
     answers.iter().for_each(post);
+    device();
     if let Some(Start { attempt, canvas }) = start {
         wasm_bindgen_futures::spawn_local(async move {
             let result = Gpu::start(canvas, attempt).await;
             let answers = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.started(attempt, result));
             answers.iter().for_each(post);
+            device();
         });
     }
 }
@@ -63,6 +71,31 @@ fn receive(data: &JsValue) {
 pub(crate) fn lost(attempt: Attempt, message: String) {
     let answers = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.lost(attempt, message));
     answers.iter().for_each(post);
+    device();
+}
+
+/// Tells the fetcher whether a device draws, which its clusters go to.
+fn device() {
+    let drawing = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.drawing().is_some());
+    socket::device(drawing);
+}
+
+/// Uploads a cluster the fetcher decoded to the device drawing.
+pub(crate) fn upload(handle: Handle, contents: &Contents) {
+    LIFECYCLE.with_borrow_mut(|lifecycle| {
+        if let Some(gpu) = lifecycle.drawing() {
+            gpu.upload(handle, contents);
+        }
+    });
+}
+
+/// Destroys a cluster's buffers on the device drawing.
+pub(crate) fn release(handle: &Handle) {
+    LIFECYCLE.with_borrow_mut(|lifecycle| {
+        if let Some(gpu) = lifecycle.drawing() {
+            gpu.release(handle);
+        }
+    });
 }
 
 /// A device's error that nothing was waiting for.
@@ -190,6 +223,21 @@ pub(crate) fn post(message: &FromRenderer) {
             set("message", JsValue::from_str(message));
             "connection-lost"
         }
+        FromRenderer::Chunks(statistics) => {
+            let fields = Object::new();
+            let field = |name: &str, value: JsValue| {
+                let _ = Reflect::set(&fields, &JsValue::from_str(name), &value);
+            };
+            field("requested", number(statistics.requested));
+            field("received", number(statistics.received));
+            field("cancelled", number(statistics.cancelled));
+            field("cached", number(statistics.cached));
+            field("inFlight", JsValue::from_f64(statistics.in_flight as f64));
+            field("onGpu", JsValue::from_f64(statistics.on_gpu as f64));
+            field("connected", JsValue::from_bool(statistics.connected));
+            set("statistics", fields.into());
+            "chunks"
+        }
     };
     set("type", JsValue::from_str(kind));
     // Only a value that can't be cloned fails to post, and these are strings and numbers. A panic
@@ -197,8 +245,8 @@ pub(crate) fn post(message: &FromRenderer) {
     let _ = scope().post_message(&object);
 }
 
-/// An id or a version as a JavaScript number, which holds it exactly: the protocol keeps them
-/// below 2^53.
+/// An id, a version or a count as a JavaScript number, which holds it exactly: the protocol keeps
+/// them below 2^53, and no count gets there.
 fn number(value: u64) -> JsValue {
     JsValue::from_f64(value as f64)
 }

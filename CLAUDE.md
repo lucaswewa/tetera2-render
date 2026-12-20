@@ -26,6 +26,7 @@
   - `tetera2-render-web` is the only entry for the page, and `tetera2-render-native` the only native one;
   - the renderer never depends on the core (ADR-0003): the page's specs run against the core's release pinned in `pins.toml`, which `cargo xtask fetch` downloads and checks against the zip's SHA-256 there. A pull request that pins another release says so.
 - **The package's interface is messages only** (tetera2's ADR-0001, decision 3). Their types are in `pkg/src/messages.ts`, and in Rust in `tetera2-render-web`'s `messages.rs`; a change to them is a change to tetera2's `viewport/`, its only user.
+- **GPU memory is freed with `destroy()`:** a buffer or a texture the renderer is done with is destroyed, not only dropped, since on the web wgpu's drop leaves its memory to the browser's garbage collector (the GPU cache, `cache.rs`).
 - **Tests:**
   - wait for a condition, never a fixed time;
   - give each test its own folder and port: port 0, or a temporary directory. A spec that follows a core starts its own (`pkg/e2e/core.ts`);

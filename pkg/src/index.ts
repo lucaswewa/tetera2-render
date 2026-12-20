@@ -9,12 +9,28 @@
  * fresh one, and starts again on that.
  *
  * Once connected to a core, the worker follows the core's scene itself, on a WebSocket of its own
- * (ADR-0002, decision 4): it resumes after a lost connection, and the page is told what changed.
+ * (ADR-0002, decision 4): it resumes after a lost connection, and the page is told what changed. It
+ * fetches the chunks of the scene's meshes on another (decision 5), and the page is told how many.
  */
 
-import type { Core, FromRenderer, SceneUpdate, Size, ToRenderer } from './messages.js'
+import type {
+  ChunkStatistics,
+  Core,
+  FromRenderer,
+  SceneUpdate,
+  Size,
+  ToRenderer,
+} from './messages.js'
 
-export type { Core, FromRenderer, SceneEntity, SceneUpdate, Size, ToRenderer } from './messages.js'
+export type {
+  ChunkStatistics,
+  Core,
+  FromRenderer,
+  SceneEntity,
+  SceneUpdate,
+  Size,
+  ToRenderer,
+} from './messages.js'
 
 /** What the renderer tells the page as it draws. Each is optional. */
 export interface RendererEvents {
@@ -40,6 +56,8 @@ export interface RendererEvents {
   readonly scene?: (update: SceneUpdate) => void
   /** The socket to the core was lost. The worker subscribes again after a pause. */
   readonly connectionLost?: (message: string) => void
+  /** The chunk fetcher's statistics have changed. */
+  readonly chunks?: (statistics: ChunkStatistics) => void
 }
 
 /** A renderer, drawing on its canvas. */
@@ -216,6 +234,9 @@ class WorkerRenderer implements Renderer {
         break
       case 'connection-lost':
         this.#events.connectionLost?.(message.message)
+        break
+      case 'chunks':
+        this.#events.chunks?.(message.statistics)
         break
       case 'ready':
         break

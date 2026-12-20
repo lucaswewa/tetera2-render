@@ -43,6 +43,28 @@ export interface SceneUpdate {
   readonly changed: readonly number[]
 }
 
+/**
+ * What the worker's chunk fetcher has done, and has (tetera2's ADR-0002, decision 5): it fetches the
+ * chunks of the scene's meshes on a socket of its own, by priority, and keeps their clusters on the
+ * GPU by their content hashes, once however many entities share them.
+ */
+export interface ChunkStatistics {
+  /** Requests sent to the core. */
+  readonly requested: number
+  /** Chunks received and decoded. */
+  readonly received: number
+  /** Requests cancelled, since nothing needed their chunks any more. */
+  readonly cancelled: number
+  /** Needs met by a chunk that was here, or asked for already: not fetched again. */
+  readonly cached: number
+  /** Requests not answered yet. */
+  readonly inFlight: number
+  /** Clusters on the GPU. */
+  readonly onGpu: number
+  /** Whether the socket it fetches on is open. */
+  readonly connected: boolean
+}
+
 /** What the page tells the renderer's worker. */
 export type ToRenderer =
   | {
@@ -142,4 +164,9 @@ export type FromRenderer =
        */
       readonly type: 'connection-lost'
       readonly message: string
+    }
+  | {
+      /** The chunk fetcher's statistics have changed. */
+      readonly type: 'chunks'
+      readonly statistics: ChunkStatistics
     }

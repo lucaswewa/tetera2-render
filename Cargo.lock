@@ -718,6 +718,7 @@ version = "0.0.0"
 dependencies = [
  "png",
  "pollster",
+ "tetera2-protocol",
  "tetera2-render",
  "wgpu",
 ]
