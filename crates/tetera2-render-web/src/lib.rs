@@ -1,12 +1,13 @@
 //! The renderer's wasm entry, which the package's worker loads (tetera2's ADR-0001, decision 2): the
-//! worker's side of the message API, the OffscreenCanvas it draws on with WebGPU, its subscription
-//! to the core's scene (ADR-0002, decision 4), and its chunk fetcher (decision 5).
+//! worker's side of the message API, the OffscreenCanvas it draws on with WebGPU, on demand, its
+//! subscription to the core's scene (ADR-0002, decision 4), and its chunk fetcher (decision 5).
 //!
 //! - `messages`, `lifecycle`, `subscription` and `fetcher` are the worker's logic. They have no
 //!   platform, so they build natively too, for their tests.
-//! - `worker` is the message loop itself, `gpu` the device and the canvas, and `socket` the
-//!   subscription's and the fetcher's sockets, fetches and pauses. They build only for the wasm,
-//!   which the gate's wasm32 clippy checks, and the page's specs test.
+//! - `worker` is the message loop itself, with the world drawn and the animation frames, `gpu` the
+//!   device, the canvas and the frame's statistics, and `socket` the subscription's and the
+//!   fetcher's sockets, fetches and pauses. They build only for the wasm, which the gate's wasm32
+//!   clippy checks, and the page's specs test.
 
 // Natively, only their tests use them.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

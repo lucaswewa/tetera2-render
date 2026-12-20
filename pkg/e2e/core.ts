@@ -396,6 +396,18 @@ export function line(page: Page, text: string | RegExp): Locator {
   return page.getByTestId('log').getByText(text, { exact: true })
 }
 
+/** Imports the upload `upload`, a PLY file, by the command `key`. Its job adds the entity. */
+export async function imported(core: Core, key: string, upload: string): Promise<void> {
+  await core.command('import', { key, base: 0, upload, format: 'ply' })
+}
+
+/** Waits for the page to say that the scene's `n`th mesh, from 0, was added: its entity's id. */
+export async function added(page: Page, n: number): Promise<number> {
+  const said = line(page, /^Version \d+: entity \d+ added \(mesh\)$/).nth(n)
+  await expect(said).toBeVisible()
+  return Number(/entity (\d+)/.exec((await said.textContent()) ?? '')?.[1])
+}
+
 /** The versions of the scene in the page's log, in the order they came. */
 export async function versions(page: Page): Promise<number[]> {
   const lines = await page.getByTestId('log').locator('li').allTextContents()

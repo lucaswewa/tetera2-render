@@ -1,7 +1,8 @@
 //! The renderer, headless and native (tetera2's ADR-0001, decision 3). It draws offscreen on wgpu's
 //! DX12 backend, with WARP, Windows' software GPU, as its adapter, and reads the image back. The
-//! golden-image tests, in `tests/goldens.rs`, check the renderer's output with it, with no GPU.
-//! Later it is the escape hatch, the renderer in the core's process.
+//! golden-image tests, in `tests/goldens.rs`, check the renderer's output with it, with no GPU:
+//! the test scene, and fixture meshes drawn by the mesh pass as the page draws them. Later it is
+//! the escape hatch, the renderer in the core's process.
 
 mod offscreen;
 

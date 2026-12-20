@@ -10,7 +10,7 @@ export const { version } = JSON.parse(
 }
 
 /** The test scene's colours, as `CLEAR` and `TRIANGLE` in crates/tetera2-render/src/triangle.rs. */
-const CLEAR = [24, 28, 36]
+export const CLEAR = [24, 28, 36]
 const TRIANGLE = [240, 140, 40]
 
 export const expect = baseExpect.extend({

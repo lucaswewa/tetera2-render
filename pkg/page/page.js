@@ -20,6 +20,8 @@ function element(id) {
 const viewport = element('viewport')
 const status = element('renderer-status')
 const frame = element('frame')
+const drawn = element('drawn')
+const frames = element('frames')
 const stop = element('stop')
 const log = element('log')
 const core = element('core')
@@ -48,6 +50,29 @@ function entities(n) {
   return n === 1 ? '1 entity' : `${n} entities`
 }
 
+/** @param {number} n */
+function triangles(n) {
+  return n === 1 ? '1 triangle' : `${n} triangles`
+}
+
+/** @param {number} bytes */
+function mebibytes(bytes) {
+  return `${(bytes / 2 ** 20).toFixed(1)} MiB`
+}
+
+/** The times the frames came at, in the last second, and how many came in all. */
+const recent = /** @type {number[]} */ ([])
+let framesDrawn = 0
+
+/** Shows how many frames came, in all and in the last second. */
+function countFrames() {
+  const since = performance.now() - 1000
+  while (recent.length > 0 && (recent[0] ?? 0) <= since) {
+    recent.shift()
+  }
+  frames.textContent = `${framesDrawn} drawn, ${recent.length} in the last second`
+}
+
 /**
  * What a snapshot or a batch of changes did, in a line.
  * @param {import('../dist/index.js').SceneUpdate} update
@@ -71,8 +96,14 @@ if (endpoint instanceof HTMLInputElement) {
 try {
   const renderer = await startRenderer(viewport, {
     started: () => note('Started'),
-    frame: (width, height) => {
-      frame.textContent = `${width} × ${height}`
+    frame: (statistics) => {
+      frame.textContent = `${statistics.width} × ${statistics.height}`
+      drawn.textContent =
+        `${triangles(statistics.triangles)}, ${mebibytes(statistics.bytes)} on the GPU, ` +
+        `in ${statistics.time.toFixed(1)} ms`
+      framesDrawn += 1
+      recent.push(performance.now())
+      countFrames()
     },
     deviceLost: (message) => note(`Device lost: ${message}`),
     error: (message) => note(`Error: ${message}`),
@@ -107,6 +138,8 @@ try {
     },
   })
   status.textContent = `Drawing, ${renderer.version}`
+  // The page's own clock, which the renderer doesn't see: the count falls to 0 once frames stop.
+  setInterval(countFrames, 250)
   stop.removeAttribute('disabled')
   connect.removeAttribute('disabled')
   core.addEventListener('submit', (event) => {

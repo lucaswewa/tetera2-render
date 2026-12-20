@@ -27,6 +27,8 @@
   - the renderer never depends on the core (ADR-0003): the page's specs run against the core's release pinned in `pins.toml`, which `cargo xtask fetch` downloads and checks against the zip's SHA-256 there. A pull request that pins another release says so.
 - **The package's interface is messages only** (tetera2's ADR-0001, decision 3). Their types are in `pkg/src/messages.ts`, and in Rust in `tetera2-render-web`'s `messages.rs`; a change to them is a change to tetera2's `viewport/`, its only user.
 - **GPU memory is freed with `destroy()`:** a buffer or a texture the renderer is done with is destroyed, not only dropped, since on the web wgpu's drop leaves its memory to the browser's garbage collector (the GPU cache, `cache.rs`).
+- **No absolute position reaches the GPU.** Transforms and the camera stay in `f64`, and the camera's position is taken from a transform before anything is cast to `f32` (`camera.rs`), so meshes far from the origin don't jitter. The golden image of meshes a million units from the origin checks it.
+- **Frames are drawn on demand** (tetera2's ADR-0001, decision 2): what changes what's drawn says so to the lifecycle (`changed()` in `worker.rs`), which asks for an animation frame. Nothing draws in a loop, and the page's specs check that no frame comes while nothing changes.
 - **Tests:**
   - wait for a condition, never a fixed time;
   - give each test its own folder and port: port 0, or a temporary directory. A spec that follows a core starts its own (`pkg/e2e/core.ts`);

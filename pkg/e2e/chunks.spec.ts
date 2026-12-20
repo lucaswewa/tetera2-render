@@ -3,9 +3,8 @@
 // needed, and asked for again on the next socket when one is lost. What the core can't be made to
 // do on cue, such as a response to nothing or a lost device, crates/tetera2-render-web's
 // fetcher.rs tests.
-import type { Page } from '@playwright/test'
 import { expect } from './scene.js'
-import { type Core, following, line, RESUMED_WITHIN, TETRAHEDRON, test } from './core.js'
+import { added, following, imported, line, RESUMED_WITHIN, TETRAHEDRON, test } from './core.js'
 
 /** A grid of `n` × `n` squares, each two triangles, in ASCII PLY. */
 function grid(n: number): string {
@@ -35,18 +34,6 @@ function grid(n: number): string {
     'end_header',
   ]
   return [...header, ...vertices, ...faces, ''].join('\n')
-}
-
-/** Imports the upload `upload`, a PLY file, by the command `key`. Its job adds the entity. */
-async function imported(core: Core, key: string, upload: string): Promise<void> {
-  await core.command('import', { key, base: 0, upload, format: 'ply' })
-}
-
-/** Waits for the page to say that the scene's `n`th mesh, from 0, was added: its entity's id. */
-async function added(page: Page, n: number): Promise<number> {
-  const said = line(page, /^Version \d+: entity \d+ added \(mesh\)$/).nth(n)
-  await expect(said).toBeVisible()
-  return Number(/entity (\d+)/.exec((await said.textContent()) ?? '')?.[1])
 }
 
 test('a mesh two entities share is fetched and uploaded once', async ({ page, core }) => {
