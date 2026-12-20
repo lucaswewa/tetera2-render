@@ -36,7 +36,8 @@
       ol {
         margin: 4px 0;
       }
-      input {
+      input,
+      button {
         font: inherit;
       }
       #log {
@@ -67,6 +68,22 @@
       <p>Its subscription: <output data-testid="subscription">not connected</output></p>
       <p>The scene: <output data-testid="scene">none</output></p>
       <p>Its chunks: <output data-testid="chunks">none</output></p>
+      <p>The camera: <output data-testid="camera">not drawn from yet</output></p>
+      <p>
+        Drag to orbit; drag with the right or the middle button, or with shift, to pan; scroll to
+        zoom, and double-click to fit. Once the view has the focus, the arrows orbit, with shift
+        they pan, and + and − zoom.
+      </p>
+      <p data-testid="views">
+        <button type="button" data-testid="fit" disabled>Fit</button>
+        <button type="button" data-view="front" disabled>Front</button>
+        <button type="button" data-view="back" disabled>Back</button>
+        <button type="button" data-view="left" disabled>Left</button>
+        <button type="button" data-view="right" disabled>Right</button>
+        <button type="button" data-view="top" disabled>Top</button>
+        <button type="button" data-view="bottom" disabled>Bottom</button>
+        <button type="button" data-view="isometric" disabled>Isometric</button>
+      </p>
       <button type="button" data-testid="stop" disabled>Stop</button>
       <ol id="log" data-testid="log"></ol>
     </div>

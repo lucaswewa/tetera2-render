@@ -3,58 +3,8 @@
 // from it, the golden images in crates/tetera2-render-native/tests/goldens/ check; these, that the
 // page draws what the core imports, and stops drawing while nothing changes.
 import type { Page } from '@playwright/test'
-import { CLEAR, expect, pixel } from './scene.js'
-import { added, following, imported, test } from './core.js'
-
-/** A cube of `side` with its corner at `at` on each axis, 12 triangles, in ASCII PLY. */
-function cube(at: number, side = 1): string {
-  const corners = [
-    [0, 0, 0],
-    [1, 0, 0],
-    [1, 1, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-    [1, 0, 1],
-    [1, 1, 1],
-    [0, 1, 1],
-  ].map((corner) => corner.map((c) => at + c * side).join(' '))
-  // Counterclockwise, seen from outside.
-  const faces = [
-    [0, 2, 1],
-    [0, 3, 2],
-    [4, 5, 6],
-    [4, 6, 7],
-    [0, 1, 5],
-    [0, 5, 4],
-    [3, 7, 6],
-    [3, 6, 2],
-    [0, 4, 7],
-    [0, 7, 3],
-    [1, 2, 6],
-    [1, 6, 5],
-  ].map((face) => `3 ${face.join(' ')}`)
-  const header = [
-    'ply',
-    'format ascii 1.0',
-    `element vertex ${corners.length}`,
-    'property double x',
-    'property double y',
-    'property double z',
-    `element face ${faces.length}`,
-    'property list uchar int vertex_indices',
-    'end_header',
-  ]
-  return [...header, ...corners, ...faces, ''].join('\n')
-}
-
-/** The page's size, in CSS pixels. */
-function size(page: Page): { width: number; height: number } {
-  const size = page.viewportSize()
-  if (size === null) {
-    throw new Error('the page has no viewport')
-  }
-  return size
-}
+import { CLEAR, expect, pixel, size, still } from './scene.js'
+import { added, cube, following, imported, test } from './core.js'
 
 /**
  * The colours on screen, from one screenshot, at points over the right half of the page, which its
@@ -86,11 +36,6 @@ async function colours(page: Page): Promise<number[][]> {
     },
     { base64: png.toString('base64'), points },
   )
-}
-
-/** Waits until no frame has come for a second, the page's own count says. */
-async function still(page: Page): Promise<void> {
-  await expect(page.getByTestId('frames')).toHaveText(/^\d+ drawn, 0 in the last second$/)
 }
 
 test('an imported mesh is drawn lit, and nothing is drawn while nothing changes', async ({

@@ -1,5 +1,6 @@
 //! The camera, and where it puts what it sees: positions relative to the camera, worked out in
-//! `f64` before they're cast to the GPU's `f32` (tetera2's plan, R2.5).
+//! `f64` before they're cast to the GPU's `f32` (tetera2's plan, R2.5); and the turntable the
+//! page's input moves it on (R2.6).
 //!
 //! - **Positions relative to the camera:** an entity's model-view matrix is worked out here, in
 //!   `f64`, with the eye taken from its transform before anything else, and only then cast to
@@ -12,18 +13,15 @@
 //!   back face with its normal flipped, so the two cancel.
 //! - **Depth in reversed Z:** the projection puts the near plane at a depth of 1 and infinity at
 //!   0, where `f32` is finest, so depth is about as fine far away as close by.
-//! - **The scene's axes:** +z is up.
-//! - **Until R2.6 gives the page the camera,** it frames the scene's bounds, from the front right,
-//!   above ([`Camera::framing`]).
+//! - **The scene's axes,** as CAD's: +z is up, and the front faces −y.
+//! - **The camera turns on a turntable** about +z, through the point it looks at ([`Turntable`]):
+//!   its horizon stays level, and looking straight down or up, its turn says which way is up. It
+//!   orbits, pans and zooms about a point, and frames the scene's bounds from where it looks, or
+//!   from a standard view ([`StandardView`]).
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use tetera2_protocol::scene::Transform;
-
-/// The direction the camera frames the scene from, until R2.6: from the front right, above, as
-/// CAD's isometric views look.
-const FROM: [f64; 3] = [1.0, -1.0, 1.0];
-
-/// The scene's up.
-const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// The camera's vertical field of view, in radians: 45°.
 pub const FIELD_OF_VIEW: f64 = std::f64::consts::FRAC_PI_4;
@@ -109,15 +107,90 @@ pub struct Relative {
     pub normals: [[f32; 3]; 3],
 }
 
-impl Camera {
-    /// A camera that frames `bounds` in a view `aspect` times as wide as it's high: from the front
-    /// right, above, at the distance from which the sphere around them fills the narrower of its
-    /// two fields of view. With no bounds, it frames the unit sphere around the origin.
-    pub fn framing(bounds: Option<&Bounds>, aspect: f64) -> Camera {
-        let back = unit(FROM);
-        let right = unit(cross(UP, back));
-        let up = cross(back, right);
-        let (centre, radius) = match bounds {
+/// A view of the scene that CAD has: from the front, the back, the left, the right, the top or the
+/// bottom, or the isometric view, from the front right, above. Seen from the front, the top or the
+/// bottom, +x is to the right; from the top, +y is up, and from the bottom, −y.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandardView {
+    /// From −y, looking along +y.
+    Front,
+    /// From +y.
+    Back,
+    /// From −x.
+    Left,
+    /// From +x.
+    Right,
+    /// From +z, looking down.
+    Top,
+    /// From −z, looking up.
+    Bottom,
+    /// From the front right, above: along (1, −1, 1), each axis as far from the view's centre.
+    Isometric,
+}
+
+impl StandardView {
+    /// Each of them.
+    pub const ALL: [StandardView; 7] = [
+        StandardView::Front,
+        StandardView::Back,
+        StandardView::Left,
+        StandardView::Right,
+        StandardView::Top,
+        StandardView::Bottom,
+        StandardView::Isometric,
+    ];
+
+    /// Its turn and its elevation on the turntable, in radians. The top and the bottom are the
+    /// front's turn, tilted.
+    fn angles(self) -> (f64, f64) {
+        match self {
+            StandardView::Front => (-FRAC_PI_2, 0.0),
+            StandardView::Back => (FRAC_PI_2, 0.0),
+            StandardView::Left => (PI, 0.0),
+            StandardView::Right => (0.0, 0.0),
+            StandardView::Top => (-FRAC_PI_2, FRAC_PI_2),
+            StandardView::Bottom => (-FRAC_PI_2, -FRAC_PI_2),
+            // (1, −1, 1)'s elevation: its z over its length across, √2.
+            StandardView::Isometric => (-FRAC_PI_4, std::f64::consts::FRAC_1_SQRT_2.atan()),
+        }
+    }
+}
+
+/// The camera on a turntable: it turns about +z, the scene's up, through the point it looks at,
+/// from a distance. In `f64`, as the camera is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Turntable {
+    /// The point it looks at, and turns about: its view's centre.
+    pub target: [f64; 3],
+    /// How far its eye is from the target: more than 0.
+    pub distance: f64,
+    /// Its turn about +z, in radians: the angle from +x to the eye's direction from the target,
+    /// counterclockwise seen from above.
+    pub turn: f64,
+    /// Its elevation, in radians: the angle of the eye's direction from the target above the
+    /// target's horizon, from −π/2, straight below it, to π/2, straight above.
+    pub elevation: f64,
+}
+
+impl Turntable {
+    /// `view` of `bounds`, fitted in a view `aspect` times as wide as it's high.
+    pub fn framing(view: StandardView, bounds: Option<&Bounds>, aspect: f64) -> Turntable {
+        let (turn, elevation) = view.angles();
+        let turntable = Turntable {
+            target: [0.0; 3],
+            distance: 1.0,
+            turn,
+            elevation,
+        };
+        turntable.fitted(bounds, aspect)
+    }
+
+    /// The same view of `bounds`, fitted in a view `aspect` times as wide as it's high: its target
+    /// at their centre, at the distance from which the sphere around them fills the narrower of
+    /// its two fields of view. With no bounds, it fits the unit sphere around the origin, and
+    /// with bounds of no size, the unit sphere around them.
+    pub fn fitted(self, bounds: Option<&Bounds>, aspect: f64) -> Turntable {
+        let (target, radius) = match bounds {
             Some(bounds) if bounds.radius() > 0.0 => (bounds.centre(), bounds.radius()),
             Some(bounds) => (bounds.centre(), 1.0),
             None => ([0.0; 3], 1.0),
@@ -126,15 +199,85 @@ impl Camera {
         // The half-angle of the narrower field of view: the vertical, or the horizontal of a view
         // higher than it's wide.
         let narrower = (half * aspect.min(1.0)).atan();
-        let distance = radius / narrower.sin();
-        Camera {
-            eye: [0, 1, 2].map(|axis| centre[axis] + back[axis] * distance),
-            axes: [right, up, back],
-            field_of_view: FIELD_OF_VIEW,
-            near: distance * NEAR,
+        Turntable {
+            target,
+            distance: radius / narrower.sin(),
+            ..self
         }
     }
 
+    /// Its axes: its right, which stays level, its up, and its back, away from where it looks.
+    pub fn axes(&self) -> [[f64; 3]; 3] {
+        let (sin_turn, cos_turn) = self.turn.sin_cos();
+        let (sin_elevation, cos_elevation) = self.elevation.sin_cos();
+        let right = [-sin_turn, cos_turn, 0.0];
+        let up = [
+            -sin_elevation * cos_turn,
+            -sin_elevation * sin_turn,
+            cos_elevation,
+        ];
+        let back = [
+            cos_elevation * cos_turn,
+            cos_elevation * sin_turn,
+            sin_elevation,
+        ];
+        [right, up, back]
+    }
+
+    /// Where its eye is: back from the target, by its distance.
+    pub fn eye(&self) -> [f64; 3] {
+        let [_, _, back] = self.axes();
+        [0, 1, 2].map(|axis| self.target[axis] + back[axis] * self.distance)
+    }
+
+    /// The camera it holds.
+    pub fn camera(&self) -> Camera {
+        Camera {
+            eye: self.eye(),
+            axes: self.axes(),
+            field_of_view: FIELD_OF_VIEW,
+            near: self.distance * NEAR,
+        }
+    }
+
+    /// Turns it about +z by `turn`, and raises it by `elevation`, in radians. Its elevation stops
+    /// straight above the target, and straight below.
+    pub fn orbit(&mut self, turn: f64, elevation: f64) {
+        self.turn += turn;
+        self.elevation = (self.elevation + elevation).clamp(-FRAC_PI_2, FRAC_PI_2);
+    }
+
+    /// Moves it and its target by `right` along its right, and `up` along its up.
+    pub fn pan(&mut self, right: f64, up: f64) {
+        let [along, above, _] = self.axes();
+        self.target =
+            [0, 1, 2].map(|axis| self.target[axis] + along[axis] * right + above[axis] * up);
+    }
+
+    /// Brings it and its target `factor` times as far from `about` as they were, nearer for a
+    /// factor below 1. `about` stays where it was in its view.
+    pub fn zoom(&mut self, factor: f64, about: [f64; 3]) {
+        self.target =
+            [0, 1, 2].map(|axis| about[axis] + (self.target[axis] - about[axis]) * factor);
+        self.distance *= factor;
+    }
+
+    /// Half the height of its view at the target.
+    pub fn half_height(&self) -> f64 {
+        self.distance * (FIELD_OF_VIEW / 2.0).tan()
+    }
+
+    /// The point at `x` and `y` in a view `aspect` times as wide as it's high, on the plane through
+    /// the target that faces it. `x` and `y` are from −1 at the view's left and bottom to 1 at
+    /// its right and top, as the GPU's coordinates are.
+    pub fn under(&self, x: f64, y: f64, aspect: f64) -> [f64; 3] {
+        let [right, up, _] = self.axes();
+        let half = self.half_height();
+        [0, 1, 2].map(|axis| self.target[axis] + (right[axis] * x * aspect + up[axis] * y) * half)
+    }
+}
+
+impl Camera {
     /// The entity whose transform is `model`, as the GPU draws it: relative to the camera.
     ///
     /// The eye is taken from the transform first, in `f64`. For an entity near the camera, the
@@ -191,11 +334,6 @@ fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn unit(a: [f64; 3]) -> [f64; 3] {
-    let length = length(a);
-    a.map(|x| x / length)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +353,26 @@ mod tests {
         Bounds {
             min: [min; 3],
             max: [max; 3],
+        }
+    }
+
+    /// The camera that frames `bounds` from the isometric view, as the page's does until it's
+    /// moved.
+    fn framing(bounds: Option<&Bounds>, aspect: f64) -> Camera {
+        Turntable::framing(StandardView::Isometric, bounds, aspect).camera()
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3], within: f64) -> bool {
+        (0..3).all(|axis| (a[axis] - b[axis]).abs() <= within)
+    }
+
+    /// A turntable away from the origin, turned and raised by angles no standard view has.
+    fn askew() -> Turntable {
+        Turntable {
+            target: [3.0, -2.0, 5.0],
+            distance: 7.0,
+            turn: 0.4,
+            elevation: -0.3,
         }
     }
 
@@ -238,7 +396,7 @@ mod tests {
     /// its translation would be off by as much as an eighth of a unit.
     #[test]
     fn an_entity_far_from_the_origin_is_placed_as_precisely_as_one_at_it() {
-        let near = Camera::framing(Some(&cube(-1.0, 1.0)), 1.5);
+        let near = framing(Some(&cube(-1.0, 1.0)), 1.5);
         let far_away = [1.0e6, -2.0e6, 3.0e6];
         let moved = |at: [f64; 3]| [0, 1, 2].map(|axis| at[axis] + far_away[axis]);
         let far = Camera {
@@ -261,7 +419,7 @@ mod tests {
             max: [5.0, 12.0, 1.0],
         };
         for aspect in [0.5, 1.0, 2.5] {
-            let camera = Camera::framing(Some(&bounds), aspect);
+            let camera = framing(Some(&bounds), aspect);
             let corners = (0..8).map(|n| {
                 [0, 1, 2].map(|axis| match n >> axis & 1 {
                     0 => bounds.min[axis],
@@ -290,7 +448,7 @@ mod tests {
 
     #[test]
     fn the_scene_is_seen_from_the_front_right_above_with_z_up() {
-        let camera = Camera::framing(Some(&cube(0.0, 2.0)), 1.0);
+        let camera = framing(Some(&cube(0.0, 2.0)), 1.0);
         let [right, up, back] = camera.axes;
         let s = 3.0_f64.sqrt();
         let expected = [1.0 / s, -1.0 / s, 1.0 / s];
@@ -306,7 +464,7 @@ mod tests {
 
     #[test]
     fn depth_is_reversed_from_1_at_the_near_plane_towards_0_at_infinity() {
-        let camera = Camera::framing(Some(&cube(-1.0, 1.0)), 1.0);
+        let camera = framing(Some(&cube(-1.0, 1.0)), 1.0);
         let [_, _, back] = camera.axes;
         let along = |distance: f64| [0, 1, 2].map(|axis| camera.eye[axis] - back[axis] * distance);
         let depth = |distance| projected(&camera, 1.0, along(distance))[2];
@@ -317,7 +475,7 @@ mod tests {
 
     #[test]
     fn normals_turn_with_the_entity_and_stay_at_right_angles_to_its_surfaces() {
-        let camera = Camera::framing(None, 1.0);
+        let camera = framing(None, 1.0);
         // Stretched along x, a plane at 45° between x and y keeps its normal at right angles to
         // it only if the normal turns by the inverse transpose, as the cofactors do.
         let mut stretched = IDENTITY;
@@ -375,10 +533,136 @@ mod tests {
             min: [5.0; 3],
             max: [5.0; 3],
         };
-        let camera = Camera::framing(Some(&point), 1.0);
+        let camera = framing(Some(&point), 1.0);
         let distance = length([0, 1, 2].map(|n| camera.eye[n] - 5.0));
-        let unit = Camera::framing(None, 1.0);
+        let unit = framing(None, 1.0);
         assert!((distance - length(unit.eye)).abs() < 1e-12);
         assert!(camera.near > 0.0);
+    }
+
+    #[test]
+    fn each_standard_view_looks_along_its_axis_with_its_up() {
+        let (s, t) = (3.0_f64.sqrt(), 6.0_f64.sqrt());
+        let expected = |view| match view {
+            // Its back, away from where it looks, and its up.
+            StandardView::Front => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+            StandardView::Back => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            StandardView::Left => ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            StandardView::Right => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            StandardView::Top => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            StandardView::Bottom => ([0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
+            StandardView::Isometric => ([1.0 / s, -1.0 / s, 1.0 / s], [-1.0 / t, 1.0 / t, 2.0 / t]),
+        };
+        for view in StandardView::ALL {
+            let [right, up, back] = Turntable::framing(view, None, 1.0).axes();
+            let (want_back, want_up) = expected(view);
+            assert!(
+                close(back, want_back, 1e-15),
+                "{view:?} looks back along {back:?}"
+            );
+            assert!(close(up, want_up, 1e-15), "{view:?} has {up:?} up");
+            assert!(
+                close(cross(right, up), back, 1e-15),
+                "{view:?} is right-handed"
+            );
+        }
+        // From the front, the top and the bottom, +x is to the right.
+        for view in [StandardView::Front, StandardView::Top, StandardView::Bottom] {
+            let [right, ..] = Turntable::framing(view, None, 1.0).axes();
+            assert!(
+                close(right, [1.0, 0.0, 0.0], 1e-15),
+                "{view:?} has {right:?} right"
+            );
+        }
+    }
+
+    /// What zooming and panning about the pointer rest on: the point under a position in the view
+    /// is drawn at that position.
+    #[test]
+    fn the_point_under_a_position_in_the_view_is_drawn_there() {
+        for aspect in [0.5, 1.0, 2.5] {
+            let turntable = askew();
+            let camera = turntable.camera();
+            for (x, y) in [(0.0, 0.0), (0.6, -0.3), (-1.0, 1.0), (0.25, 0.9)] {
+                let [seen_x, seen_y, _] = projected(&camera, aspect, turntable.under(x, y, aspect));
+                assert!((seen_x - x).abs() < 1e-6 && (seen_y - y).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn an_orbit_turns_about_the_up_through_the_target_and_stops_at_the_poles() {
+        let before = askew();
+        let mut turned = before;
+        turned.orbit(1.1, 0.0);
+        assert_eq!(
+            (turned.target, turned.distance),
+            (before.target, before.distance)
+        );
+        // Turned about +z: the eye is as high as it was, and its horizon level.
+        assert!((turned.eye()[2] - before.eye()[2]).abs() < 1e-12);
+        assert_eq!(turned.axes()[0][2], 0.0);
+
+        let mut raised = before;
+        raised.orbit(0.0, 10.0);
+        assert_eq!(raised.elevation, FRAC_PI_2);
+        // Straight above the target, its axes are still at right angles, and its turn says which
+        // way is up.
+        let [right, up, back] = raised.axes();
+        assert!(close(back, [0.0, 0.0, 1.0], 1e-15));
+        assert!(close(cross(right, up), back, 1e-15));
+        assert!(close(
+            up,
+            [-before.turn.cos(), -before.turn.sin(), 0.0],
+            1e-15
+        ));
+        raised.orbit(0.0, -20.0);
+        assert_eq!(raised.elevation, -FRAC_PI_2);
+    }
+
+    #[test]
+    fn a_pan_moves_the_eye_and_the_target_alike_across_the_view() {
+        let before = askew();
+        let mut panned = before;
+        panned.pan(2.0, -0.5);
+        let [right, up, _] = before.axes();
+        let moved =
+            |at: [f64; 3]| [0, 1, 2].map(|axis| at[axis] + right[axis] * 2.0 - up[axis] * 0.5);
+        assert!(close(panned.target, moved(before.target), 1e-12));
+        assert!(close(panned.eye(), moved(before.eye()), 1e-12));
+        assert_eq!(panned.axes(), before.axes());
+    }
+
+    #[test]
+    fn a_zoom_keeps_its_point_where_it_was_in_the_view() {
+        let aspect = 1.6;
+        for factor in [0.5, 1.25] {
+            let mut zoomed = askew();
+            let about = zoomed.under(0.6, -0.3, aspect);
+            zoomed.zoom(factor, about);
+            assert!((zoomed.distance - askew().distance * factor).abs() < 1e-12);
+            let [x, y, _] = projected(&zoomed.camera(), aspect, about);
+            assert!((x - 0.6).abs() < 1e-6 && (y + 0.3).abs() < 1e-6, "{x}, {y}");
+        }
+        // About its target, only its distance changes.
+        let mut zoomed = askew();
+        zoomed.zoom(0.5, zoomed.target);
+        assert_eq!(zoomed.target, askew().target);
+    }
+
+    #[test]
+    fn a_fit_frames_the_bounds_from_where_it_looks() {
+        let bounds = Bounds {
+            min: [-3.0, 10.0, 0.0],
+            max: [5.0, 12.0, 1.0],
+        };
+        let fitted = askew().fitted(Some(&bounds), 1.5);
+        assert_eq!(
+            (fitted.turn, fitted.elevation),
+            (askew().turn, askew().elevation)
+        );
+        assert_eq!(fitted.target, bounds.centre());
+        let isometric = Turntable::framing(StandardView::Isometric, Some(&bounds), 1.5);
+        assert_eq!(fitted.distance, isometric.distance);
     }
 }

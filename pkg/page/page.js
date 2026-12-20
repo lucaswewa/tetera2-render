@@ -31,6 +31,9 @@ const connect = element('connect')
 const subscription = element('subscription')
 const scene = element('scene')
 const chunks = element('chunks')
+const camera = element('camera')
+const fit = element('fit')
+const views = [...element('views').querySelectorAll('[data-view]')]
 
 /** The lines the log keeps, the last ones. */
 const LINES = 500
@@ -58,6 +61,14 @@ function triangles(n) {
 /** @param {number} bytes */
 function mebibytes(bytes) {
   return `${(bytes / 2 ** 20).toFixed(1)} MiB`
+}
+
+/**
+ * A point, to two decimals, without a sign on 0.
+ * @param {import('../dist/index.js').Vector} vector
+ */
+function point(vector) {
+  return `(${vector.map((x) => (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).join(', ')})`
 }
 
 /** The times the frames came at, in the last second, and how many came in all. */
@@ -136,12 +147,35 @@ try {
         note(connected ? 'Data socket open' : 'Data socket closed')
       }
     },
+    camera: (state) => {
+      camera.textContent = `from ${point(state.eye)}, at ${point(state.target)}`
+      // In full, for the specs.
+      camera.dataset['state'] = JSON.stringify({
+        eye: state.eye,
+        target: state.target,
+        up: state.up,
+        fieldOfView: state.fieldOfView,
+      })
+    },
   })
   status.textContent = `Drawing, ${renderer.version}`
   // The page's own clock, which the renderer doesn't see: the count falls to 0 once frames stop.
   setInterval(countFrames, 250)
   stop.removeAttribute('disabled')
   connect.removeAttribute('disabled')
+  fit.removeAttribute('disabled')
+  fit.addEventListener('click', () => {
+    renderer.fit()
+  })
+  for (const button of views) {
+    button.removeAttribute('disabled')
+    button.addEventListener('click', () => {
+      const view = /** @type {import('../dist/index.js').StandardView} */ (
+        button.getAttribute('data-view')
+      )
+      renderer.view(view)
+    })
+  }
   core.addEventListener('submit', (event) => {
     event.preventDefault()
     /** @param {HTMLElement} field */
@@ -156,7 +190,9 @@ try {
     async () => {
       stop.setAttribute('disabled', '')
       await renderer.stop()
-      connect.setAttribute('disabled', '')
+      for (const button of [connect, fit, ...views]) {
+        button.setAttribute('disabled', '')
+      }
       status.textContent = 'Stopped'
     },
     { once: true },

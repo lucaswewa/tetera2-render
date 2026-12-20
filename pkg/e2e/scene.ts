@@ -58,9 +58,19 @@ export async function expectScene(page: Page, width: number, height: number): Pr
 export async function drawing(page: Page): Promise<{ width: number; height: number }> {
   await page.goto('/')
   await expect(page.getByTestId('renderer-status')).toHaveText(`Drawing, ${version}`)
+  return size(page)
+}
+
+/** The page's size, in CSS pixels. */
+export function size(page: Page): { width: number; height: number } {
   const size = page.viewportSize()
   if (size === null) {
     throw new Error('the page has no viewport')
   }
   return size
+}
+
+/** Waits until no frame has come for a second, the page's own count says. */
+export async function still(page: Page): Promise<void> {
+  await expect(page.getByTestId('frames')).toHaveText(/^\d+ drawn, 0 in the last second$/)
 }

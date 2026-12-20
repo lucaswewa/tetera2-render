@@ -8,6 +8,8 @@
 //! - **The clusters of its meshes on the GPU,** by their content hashes ([`Cache`]).
 //! - **The mesh pass** ([`MeshPass`]): the meshes lit, placed relative to the camera, with depth
 //!   in reversed Z ([`Camera`]).
+//! - **The camera's turntable** ([`Turntable`]), which orbits, pans and zooms, and frames the
+//!   scene from where it looks or from a standard view ([`StandardView`]).
 //! - **The test scene,** a clear and a triangle ([`TestTriangle`]), until a scene is followed.
 
 mod cache;
@@ -19,7 +21,7 @@ mod triangle;
 mod world;
 
 pub use cache::{Cache, ClusterBuffers};
-pub use camera::{Bounds, Camera, FIELD_OF_VIEW, Relative};
+pub use camera::{Bounds, Camera, FIELD_OF_VIEW, Relative, StandardView, Turntable};
 pub use mesh::{DEPTH, Depth, Drawn, MeshPass};
 pub use scene::{Applied, Disagreement, Scene};
 pub use size::Size;

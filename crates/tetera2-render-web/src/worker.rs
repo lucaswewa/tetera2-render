@@ -7,11 +7,13 @@
 //! - **The world drawn** follows the scene, and holds the mesh frames the fetcher keeps.
 //! - **Frames are drawn in animation frames,** asked for after each event that changes what's
 //!   drawn, if the lifecycle wants one.
+//! - **Input and the camera's commands go to the lifecycle,** with the world, whose meshes' bounds
+//!   the camera frames.
 //!
 //! Its state is in thread-locals, borrowed in one order only: `socket.rs` gives the world the scene
-//! while it borrows its own, and a frame draws the world while it borrows the lifecycle. Nothing
-//! borrows the world while it borrows the lifecycle, nor `socket.rs`'s state while it borrows
-//! either.
+//! while it borrows its own, and a message or a frame borrows the world, then the lifecycle.
+//! Nothing borrows the world while it borrows the lifecycle, nor `socket.rs`'s state while it
+//! borrows either.
 
 use std::cell::RefCell;
 
@@ -26,7 +28,9 @@ use tetera2_render::{Applied, Scene, World};
 
 use crate::gpu::Gpu;
 use crate::lifecycle::{Attempt, Lifecycle, Start};
-use crate::messages::{FrameStatistics, FromRenderer, ToRenderer, size_from_page};
+use crate::messages::{
+    FrameStatistics, FromRenderer, Input, ToRenderer, size_from_page, view_from_page,
+};
 use crate::socket;
 use crate::subscription::Core;
 
@@ -67,7 +71,9 @@ fn receive(data: &JsValue) {
     if matches!(message, ToRenderer::Stop) {
         socket::stop();
     }
-    let (start, answers) = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.message(message));
+    let (start, answers) = WORLD.with_borrow(|world| {
+        LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.message(message, world))
+    });
     // The fetcher hears of the device first, so that its statistics reach the page before the
     // answers do: after `stopped`, the page terminates the worker.
     device();
@@ -216,9 +222,78 @@ fn decode(data: &JsValue) -> Result<ToRenderer<OffscreenCanvas>, String> {
             };
             Ok(ToRenderer::Connect(Core::new(&endpoint, token.as_deref())?))
         }
+        "input" => Ok(ToRenderer::Input(input(&field(data, "input")?)?)),
+        "fit" => Ok(ToRenderer::Fit),
+        "view" => {
+            let name = string(data, "view")?;
+            let view = view_from_page(&name)
+                .ok_or_else(|| format!("The renderer has no standard view {name:?}"))?;
+            Ok(ToRenderer::View(view))
+        }
         "stop" => Ok(ToRenderer::Stop),
         other => Err(format!("The renderer has no message {other:?}")),
     }
+}
+
+/// Input on the canvas, as `messages.ts` gives it.
+fn input(value: &JsValue) -> Result<Input, String> {
+    let at = || Ok::<_, String>([finite(value, "x")?, finite(value, "y")?]);
+    let pointer = || integer(value, "pointer");
+    match string(value, "kind")?.as_str() {
+        "down" => Ok(Input::Down {
+            pointer: pointer()?,
+            button: integer(value, "button")?,
+            shift: boolean(value, "shift")?,
+            at: at()?,
+        }),
+        "move" => Ok(Input::Move {
+            pointer: pointer()?,
+            at: at()?,
+        }),
+        "up" => Ok(Input::Up {
+            pointer: pointer()?,
+        }),
+        "double-click" => Ok(Input::DoubleClick),
+        "wheel" => Ok(Input::Wheel {
+            delta: finite(value, "delta")?,
+            at: at()?,
+        }),
+        "key" => Ok(Input::Key {
+            key: string(value, "key")?,
+            shift: boolean(value, "shift")?,
+        }),
+        other => Err(format!("The renderer has no input {other:?}")),
+    }
+}
+
+fn string(object: &JsValue, name: &str) -> Result<String, String> {
+    field(object, name)?
+        .as_string()
+        .ok_or_else(|| format!("{name:?} isn't a string"))
+}
+
+fn boolean(object: &JsValue, name: &str) -> Result<bool, String> {
+    field(object, name)?
+        .as_bool()
+        .ok_or_else(|| format!("{name:?} isn't true or false"))
+}
+
+/// A number that isn't infinite, or not a number.
+fn finite(object: &JsValue, name: &str) -> Result<f64, String> {
+    let number = field(object, name)?.as_f64();
+    number
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("{name:?} isn't a finite number"))
+}
+
+/// A whole number, which JavaScript holds exactly: below 2^53 either side of 0.
+fn integer(object: &JsValue, name: &str) -> Result<i64, String> {
+    let number = finite(object, name)?;
+    let exact = number.fract() == 0.0 && number.abs() < 2.0_f64.powi(53);
+    // Whole, and in range, so the cast is exact.
+    exact
+        .then_some(number as i64)
+        .ok_or_else(|| format!("{name:?} isn't a whole number"))
 }
 
 fn field(object: &JsValue, name: &str) -> Result<JsValue, String> {
@@ -320,6 +395,19 @@ pub(crate) fn post(message: &FromRenderer) {
             field("connected", JsValue::from_bool(statistics.connected));
             set("statistics", fields.into());
             "chunks"
+        }
+        FromRenderer::Camera(state) => {
+            let triple = |v: [f64; 3]| -> JsValue {
+                v.iter()
+                    .map(|&x| JsValue::from_f64(x))
+                    .collect::<Array>()
+                    .into()
+            };
+            set("eye", triple(state.eye));
+            set("target", triple(state.target));
+            set("up", triple(state.up));
+            set("fieldOfView", JsValue::from_f64(state.field_of_view));
+            "camera"
         }
     };
     set("type", JsValue::from_str(kind));

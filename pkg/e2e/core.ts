@@ -56,6 +56,50 @@ end_header
 3 1 2 3
 `
 
+/**
+ * A cube of `side`, 12 triangles, in ASCII PLY: its least corner at `at`, or at `at` on each axis.
+ */
+export function cube(at: number | readonly [number, number, number], side = 1): string {
+  const least = typeof at === 'number' ? [at, at, at] : at
+  const corners = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 0, 1],
+    [1, 1, 1],
+    [0, 1, 1],
+  ].map((corner) => corner.map((c, axis) => (least[axis] ?? 0) + c * side).join(' '))
+  // Counterclockwise, seen from outside.
+  const faces = [
+    [0, 2, 1],
+    [0, 3, 2],
+    [4, 5, 6],
+    [4, 6, 7],
+    [0, 1, 5],
+    [0, 5, 4],
+    [3, 7, 6],
+    [3, 6, 2],
+    [0, 4, 7],
+    [0, 7, 3],
+    [1, 2, 6],
+    [1, 6, 5],
+  ].map((face) => `3 ${face.join(' ')}`)
+  const header = [
+    'ply',
+    'format ascii 1.0',
+    `element vertex ${corners.length}`,
+    'property double x',
+    'property double y',
+    'property double z',
+    `element face ${faces.length}`,
+    'property list uchar int vertex_indices',
+    'end_header',
+  ]
+  return [...header, ...corners, ...faces, ''].join('\n')
+}
+
 /** A command's acknowledgement: the version it made, and for an `add_entity`, the entity's id. */
 export interface Acknowledged {
   readonly version: number
