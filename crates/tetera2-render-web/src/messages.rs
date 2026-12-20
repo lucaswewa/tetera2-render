@@ -2,7 +2,7 @@
 //! same messages for the page; `worker.rs` turns one into the other.
 
 use tetera2_protocol::Version;
-use tetera2_render::{Applied, Size};
+use tetera2_render::{Applied, Size, StandardView};
 
 use crate::fetcher::Statistics;
 use crate::subscription::Core;
@@ -23,9 +23,76 @@ pub enum ToRenderer<C> {
     Resize(Size),
     /// Follow this core's scene, from a snapshot: the first core, or another in place of the last.
     Connect(Core),
+    /// Input on the canvas, which moves the camera.
+    Input(Input),
+    /// Frame the scene from where the camera looks: fit the sphere around it in view.
+    Fit,
+    /// Frame the scene from a standard view.
+    View(StandardView),
     /// Stop drawing, and following the core, for good: the page terminates the worker once it's
     /// told.
     Stop,
+}
+
+/// Input on the canvas, as the page forwards it from the canvas's events. Its positions are in CSS
+/// pixels from the canvas's top left corner.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// A pointer went down: a mouse's button was pressed, or a pen or a finger touched.
+    Down {
+        /// The pointer's id, as the browser numbers pointers.
+        pointer: i64,
+        /// Its button, as the DOM numbers them: 0 the main, 1 the middle, 2 the secondary.
+        button: i64,
+        /// Whether shift was held.
+        shift: bool,
+        /// Where.
+        at: [f64; 2],
+    },
+    /// A pointer that's down moved.
+    Move {
+        /// Its id.
+        pointer: i64,
+        /// Where to.
+        at: [f64; 2],
+    },
+    /// A pointer that was down went up, or the browser took it.
+    Up {
+        /// Its id.
+        pointer: i64,
+    },
+    /// A double-click.
+    DoubleClick,
+    /// The wheel turned.
+    Wheel {
+        /// How far, in CSS pixels: more than 0 to scroll down, towards the user.
+        delta: f64,
+        /// Where the pointer is.
+        at: [f64; 2],
+    },
+    /// A key was pressed.
+    Key {
+        /// Its name, as the DOM's `key` has it: `ArrowLeft`, `+` or `-`, say.
+        key: String,
+        /// Whether shift was held.
+        shift: bool,
+    },
+}
+
+/// The standard view the page names `name`: `front`, `back`, `left`, `right`, `top`, `bottom` or
+/// `isometric`.
+pub fn view_from_page(name: &str) -> Option<StandardView> {
+    let view = match name {
+        "front" => StandardView::Front,
+        "back" => StandardView::Back,
+        "left" => StandardView::Left,
+        "right" => StandardView::Right,
+        "top" => StandardView::Top,
+        "bottom" => StandardView::Bottom,
+        "isometric" => StandardView::Isometric,
+        _ => return None,
+    };
+    Some(view)
 }
 
 /// A message to the page.
@@ -85,6 +152,21 @@ pub enum FromRenderer {
     },
     /// The chunk fetcher's statistics have changed.
     Chunks(Statistics),
+    /// Where the camera is: with the first frame, and with each frame after it moved.
+    Camera(CameraState),
+}
+
+/// Where the camera is, and how it looks, in the scene's coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraState {
+    /// Where its eye is.
+    pub eye: [f64; 3],
+    /// The point it looks at and turns about: its view's centre.
+    pub target: [f64; 3],
+    /// Its up, of length 1, at right angles to the way it looks.
+    pub up: [f64; 3],
+    /// Its vertical field of view, in degrees.
+    pub field_of_view: f64,
 }
 
 /// What a frame drew, and what it took.
@@ -159,6 +241,22 @@ mod tests {
             let error = size_from_page(600.0, bad, 1.0).unwrap_err();
             assert!(error.starts_with("The canvas's height"), "{error}");
         }
+    }
+
+    #[test]
+    fn each_standard_view_has_the_name_the_page_gives_it() {
+        let names = [
+            "front",
+            "back",
+            "left",
+            "right",
+            "top",
+            "bottom",
+            "isometric",
+        ];
+        let views: Vec<_> = names.iter().map(|&name| view_from_page(name)).collect();
+        assert_eq!(views, StandardView::ALL.map(Some));
+        assert_eq!(view_from_page("Front"), None);
     }
 
     #[test]

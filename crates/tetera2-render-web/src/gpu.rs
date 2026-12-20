@@ -1,7 +1,7 @@
 //! The GPU on the worker's canvas: WebGPU, through wgpu.
 //!
-//! - **A frame draws the scene followed** with the mesh pass, from a camera that frames it; until
-//!   a scene is followed, the test scene.
+//! - **A frame draws the scene followed** with the mesh pass, from the controls' camera; until a
+//!   scene is followed, the test scene.
 //! - **Its statistics go to the page once the GPU has finished it:** its time, from the start of
 //!   the draw until then; the triangles drawn; and the bytes the renderer has on the GPU, its
 //!   clusters, depth buffer and the pass's buffers. The canvas's own textures are the browser's,
@@ -116,7 +116,7 @@ impl Gpu {
 }
 
 impl Surface for Gpu {
-    fn draw(&mut self, size: Size, world: &World) -> Result<(), String> {
+    fn draw(&mut self, size: Size, world: &World, camera: &Camera) -> Result<(), String> {
         let start = worker::now();
         let size = size.clamped(self.device.limits().max_texture_dimension_2d);
         if (size.width, size.height) != (self.config.width, self.config.height) {
@@ -145,8 +145,6 @@ impl Surface for Gpu {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let drawn = if world.followed() {
-            let aspect = f64::from(size.width) / f64::from(size.height);
-            let camera = Camera::framing(world.bounds().as_ref(), aspect);
             self.meshes.draw(
                 &self.device,
                 &self.queue,
@@ -155,7 +153,7 @@ impl Surface for Gpu {
                 depth,
                 world,
                 &self.cache,
-                &camera,
+                camera,
             )
         } else {
             self.triangle.draw(&mut encoder, &view);

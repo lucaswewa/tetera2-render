@@ -82,6 +82,82 @@ export interface FrameStatistics {
   readonly bytes: number
 }
 
+/**
+ * Input on the renderer's canvas, which the renderer forwards from the canvas's own events: the
+ * worker turns it into orbit, pan and zoom. Positions are in CSS pixels from the canvas's top left
+ * corner.
+ */
+export type Input =
+  | {
+      /**
+       * A pointer went down on the canvas: a mouse's button was pressed, or a pen or a finger
+       * touched.
+       */
+      readonly kind: 'down'
+      /** The pointer's id, as the browser numbers pointers. */
+      readonly pointer: number
+      /** Its button, as the DOM numbers them: 0 the main, 1 the middle, 2 the secondary. */
+      readonly button: number
+      /** Whether shift was held. */
+      readonly shift: boolean
+      readonly x: number
+      readonly y: number
+    }
+  | {
+      /** A pointer that's down moved. */
+      readonly kind: 'move'
+      readonly pointer: number
+      readonly x: number
+      readonly y: number
+    }
+  | {
+      /** A pointer that was down went up, or the browser took it. */
+      readonly kind: 'up'
+      readonly pointer: number
+    }
+  | {
+      /** A double-click. */
+      readonly kind: 'double-click'
+    }
+  | {
+      /** The wheel turned, where the pointer is. */
+      readonly kind: 'wheel'
+      /** How far, in CSS pixels: more than 0 to scroll down, towards the user. */
+      readonly delta: number
+      readonly x: number
+      readonly y: number
+    }
+  | {
+      /** A key was pressed: one of those the renderer uses, the arrows, `+`, `=` and `-`. */
+      readonly kind: 'key'
+      /** Its name, as the DOM's `key` has it. */
+      readonly key: string
+      /** Whether shift was held. */
+      readonly shift: boolean
+    }
+
+/**
+ * A view of the scene that CAD has. The scene's up is +z, and its front faces −y: seen from the
+ * front, +x is to the right. From the top, +y is up, and from the bottom, −y. The isometric view
+ * is from the front right, above.
+ */
+export type StandardView = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'isometric'
+
+/** A point or a direction in the scene's coordinates: its x, y and z. */
+export type Vector = readonly [number, number, number]
+
+/** Where the camera is, and how it looks, in the scene's coordinates. */
+export interface CameraState {
+  /** Where its eye is. */
+  readonly eye: Vector
+  /** The point it looks at and turns about: its view's centre. */
+  readonly target: Vector
+  /** Its up, of length 1, at right angles to the way it looks. */
+  readonly up: Vector
+  /** Its vertical field of view, in degrees. */
+  readonly fieldOfView: number
+}
+
 /** What the page tells the renderer's worker. */
 export type ToRenderer =
   | {
@@ -105,6 +181,20 @@ export type ToRenderer =
        */
       readonly type: 'connect'
     } & Core)
+  | {
+      /** Input on the canvas, which moves the camera. */
+      readonly type: 'input'
+      readonly input: Input
+    }
+  | {
+      /** Frame the scene from where the camera looks: fit the sphere around it in view. */
+      readonly type: 'fit'
+    }
+  | {
+      /** Frame the scene from a standard view. */
+      readonly type: 'view'
+      readonly view: StandardView
+    }
   | {
       /**
        * Stop drawing, and following the core, for good. The worker answers `stopped`, and can then
@@ -188,3 +278,7 @@ export type FromRenderer =
       readonly type: 'chunks'
       readonly statistics: ChunkStatistics
     }
+  | ({
+      /** Where the camera is: with the first frame, and with each frame after it moved. */
+      readonly type: 'camera'
+    } & CameraState)

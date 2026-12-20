@@ -100,21 +100,20 @@ impl Offscreen {
         self.read_back(encoder, &texture)
     }
 
-    /// Draws `world`, whose clusters `cache` has on this device, at `width` by `height` pixels, as
-    /// the page draws a scene it follows: the mesh pass, with a camera that frames the world. Reads
-    /// it back, with what it drew.
+    /// Draws `world`, whose clusters `cache` has on this device, at `width` by `height` pixels from
+    /// `camera`, as the page draws a scene it follows: with the mesh pass. Reads it back, with what
+    /// it drew.
     pub fn draw(
         &self,
         world: &World,
         cache: &Cache,
         width: u32,
         height: u32,
+        camera: &Camera,
     ) -> Result<(Image, Drawn), String> {
         let texture = self.target(width, height)?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth = Depth::new(&self.device, width, height);
-        let aspect = f64::from(width) / f64::from(height);
-        let camera = Camera::framing(world.bounds().as_ref(), aspect);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -127,7 +126,7 @@ impl Offscreen {
             &depth,
             world,
             cache,
-            &camera,
+            camera,
         );
         Ok((self.read_back(encoder, &texture)?, drawn))
     }

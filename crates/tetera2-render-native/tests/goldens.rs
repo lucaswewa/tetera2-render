@@ -1,6 +1,8 @@
 //! Golden images: the renderer's output, drawn on WARP, compared with the images committed in
 //! `goldens/` within a tolerance, which `goldens/compare.rs` gives. They're of the test scene, and
-//! of fixture meshes, which `goldens/fixtures.rs` makes, drawn by the mesh pass.
+//! of fixture meshes, which `goldens/fixtures.rs` makes, drawn by the mesh pass: framed from the
+//! isometric view, as the page frames a scene until its camera is moved, and from each standard
+//! view.
 //!
 //! - **An image that doesn't match** fails its test. What it drew and the difference are saved
 //!   beside its golden image, as `<name>.actual.png` and `<name>.diff.png`, which git ignores.
@@ -19,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use compare::{MARK, Mismatch, TOLERANCE, compare};
 use fixtures::{STRAIGHT, about_x, about_z, placed};
-use tetera2_render::{CLEAR, Drawn, Srgb, TRIANGLE};
+use tetera2_render::{CLEAR, Cache, Camera, Drawn, Srgb, StandardView, TRIANGLE, Turntable, World};
 use tetera2_render_native::{Image, Offscreen};
 
 /// Set by `cargo xtask goldens`: the tests write their images instead of comparing them.
@@ -96,6 +98,19 @@ fn a_triangle_of_another_colour_fails_and_its_difference_marks_it() {
 /// The core's grey, which it gives the meshes it imports.
 const GREY: [f64; 3] = [0.8, 0.8, 0.8];
 
+/// `world` framed from `view`, in an image of the test scene's size.
+fn framed(view: StandardView, world: &World) -> Camera {
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    Turntable::framing(view, world.bounds().as_ref(), aspect).camera()
+}
+
+/// Draws `world` from `camera`, in an image of the test scene's size.
+fn draw(offscreen: &Offscreen, world: &World, cache: &Cache, camera: &Camera) -> (Image, Drawn) {
+    offscreen
+        .draw(world, cache, WIDTH, HEIGHT, camera)
+        .expect("WARP draws the meshes")
+}
+
 #[test]
 fn a_lit_cube() {
     let offscreen = Offscreen::warp().expect("WARP opens");
@@ -103,9 +118,8 @@ fn a_lit_cube() {
     let at_the_origin = placed([1.0; 3], STRAIGHT, [0.0; 3]);
     let (world, cache) = fixtures::world(offscreen.device(), &[(&cube, at_the_origin, GREY)]);
 
-    let (image, drawn) = offscreen
-        .draw(&world, &cache, WIDTH, HEIGHT)
-        .expect("WARP draws the cube");
+    let camera = framed(StandardView::Isometric, &world);
+    let (image, drawn) = draw(&offscreen, &world, &cache, &camera);
 
     assert_eq!(drawn, Drawn { triangles: 12 });
     let centre = image.pixel(WIDTH / 2, HEIGHT / 2);
@@ -141,9 +155,8 @@ fn meshes(away: [f64; 3]) -> (Image, Drawn) {
         ),
     ];
     let (world, cache) = fixtures::world(offscreen.device(), &entities);
-    offscreen
-        .draw(&world, &cache, WIDTH, HEIGHT)
-        .expect("WARP draws the meshes")
+    let camera = framed(StandardView::Isometric, &world);
+    draw(&offscreen, &world, &cache, &camera)
 }
 
 /// The plan's test of precision: the same meshes a million units from the origin, seen from as
@@ -159,6 +172,35 @@ fn meshes_in_depth_scaled_unevenly_and_mirrored_at_the_origin_and_a_million_unit
     let (far, drawn) = meshes([1.0e6, -1.0e6, 1.0e6]);
     assert_eq!(drawn, Drawn { triangles });
     matches("meshes", "meshes-far-away", &far);
+}
+
+/// The plan's golden images of the standard views: a grey cube at the origin, and a sphere along
+/// each axis, red along +x, green along +y and blue along +z. Each view shows them where CAD's
+/// does: from the front, red is to the right and blue above, and green hidden; from the top, red
+/// is to the right, and green above, and so on.
+#[test]
+fn the_standard_views() {
+    let offscreen = Offscreen::warp().expect("WARP opens");
+    let (cube, sphere) = (fixtures::cube(1), fixtures::sphere(2));
+    let ball = |at: [f64; 3]| placed([0.35; 3], STRAIGHT, at);
+    let entities = [
+        (&cube, placed([0.5; 3], STRAIGHT, [0.0; 3]), GREY),
+        (&sphere, ball([1.4, 0.0, 0.0]), [0.85, 0.25, 0.20]),
+        (&sphere, ball([0.0, 1.4, 0.0]), [0.25, 0.70, 0.30]),
+        (&sphere, ball([0.0, 0.0, 1.4]), [0.25, 0.45, 0.90]),
+    ];
+    let (world, cache) = fixtures::world(offscreen.device(), &entities);
+    for view in StandardView::ALL {
+        let (image, drawn) = draw(&offscreen, &world, &cache, &framed(view, &world));
+        assert_eq!(
+            drawn,
+            Drawn {
+                triangles: 12 + 3 * 2_208
+            }
+        );
+        let name = format!("view-{view:?}").to_lowercase();
+        check(&name, &image);
+    }
 }
 
 /// Whether `pixel` shows `colour`, within the tolerance of a channel.

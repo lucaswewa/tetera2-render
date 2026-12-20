@@ -29,6 +29,7 @@
 - **GPU memory is freed with `destroy()`:** a buffer or a texture the renderer is done with is destroyed, not only dropped, since on the web wgpu's drop leaves its memory to the browser's garbage collector (the GPU cache, `cache.rs`).
 - **No absolute position reaches the GPU.** Transforms and the camera stay in `f64`, and the camera's position is taken from a transform before anything is cast to `f32` (`camera.rs`), so meshes far from the origin don't jitter. The golden image of meshes a million units from the origin checks it.
 - **Frames are drawn on demand** (tetera2's ADR-0001, decision 2): what changes what's drawn says so to the lifecycle (`changed()` in `worker.rs`), which asks for an animation frame. Nothing draws in a loop, and the page's specs check that no frame comes while nothing changes.
+- **The camera moves in the worker** (tetera2's ADR-0001): the package's canvas forwards its own input as messages, and `controls.rs` turns it into orbit, pan and zoom. The page never moves the camera itself, only asks with `fit()` or `view()`, and nothing about it goes to the core.
 - **Tests:**
   - wait for a condition, never a fixed time;
   - give each test its own folder and port: port 0, or a temporary directory. A spec that follows a core starts its own (`pkg/e2e/core.ts`);

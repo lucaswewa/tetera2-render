@@ -13,29 +13,44 @@
  * fetches the chunks of the scene's meshes on another (decision 5), and the page is told how many.
  * It draws them lit, and until then, a test scene.
  *
- * It draws only when something changes (ADR-0001, decision 2): the scene, the chunks on the GPU, or
- * the canvas's size. While nothing does, no frame is drawn, and the page is told of none.
+ * The canvas takes its own input, which moves the camera in the worker (ADR-0001, decision 3): a
+ * drag orbits it about the scene's up, and a drag with the middle or the secondary button, or with
+ * shift held, pans; the wheel zooms about the point under the pointer, and a double-click frames
+ * the scene. Once the canvas has the focus, from a click or the tab key, the arrows orbit, with
+ * shift they pan, and `+` and `-` zoom. Until the camera is first moved, it frames the scene as it
+ * loads.
+ *
+ * It draws only when something changes (ADR-0001, decision 2): the scene, the chunks on the GPU,
+ * the camera, or the canvas's size. While nothing does, no frame is drawn, and the page is told of
+ * none.
  */
 
 import type {
+  CameraState,
   ChunkStatistics,
   Core,
   FrameStatistics,
   FromRenderer,
+  Input,
   SceneUpdate,
   Size,
+  StandardView,
   ToRenderer,
 } from './messages.js'
 
 export type {
+  CameraState,
   ChunkStatistics,
   Core,
   FrameStatistics,
   FromRenderer,
+  Input,
   SceneEntity,
   SceneUpdate,
   Size,
+  StandardView,
   ToRenderer,
+  Vector,
 } from './messages.js'
 
 /** What the renderer tells the page as it draws. Each is optional. */
@@ -64,6 +79,11 @@ export interface RendererEvents {
   readonly connectionLost?: (message: string) => void
   /** The chunk fetcher's statistics have changed. */
   readonly chunks?: (statistics: ChunkStatistics) => void
+  /**
+   * Where the camera is: with the first frame, and with each frame after it moved. The camera is
+   * the renderer's, and stays where it is across a lost device and a reconnect.
+   */
+  readonly camera?: (camera: CameraState) => void
 }
 
 /** A renderer, drawing on its canvas. */
@@ -75,6 +95,13 @@ export interface Renderer {
    * replaces it, from a snapshot of its own.
    */
   connect(core: Core): void
+  /**
+   * Frames the scene from where the camera looks: fits the sphere around its meshes in view, as a
+   * double-click on the canvas does.
+   */
+  fit(): void
+  /** Frames the scene from a standard view. */
+  view(view: StandardView): void
   /** Stops drawing and following the core, gives up the GPU device, and removes the canvas. */
   stop(): Promise<void>
 }
@@ -181,6 +208,14 @@ class WorkerRenderer implements Renderer {
     this.#post({ type: 'connect', endpoint: core.endpoint, token: core.token })
   }
 
+  fit(): void {
+    this.#post({ type: 'fit' })
+  }
+
+  view(view: StandardView): void {
+    this.#post({ type: 'view', view })
+  }
+
   stop(): Promise<void> {
     this.#stopping ??= new Promise<void>((resolve) => {
       if (this.#broken) {
@@ -245,6 +280,9 @@ class WorkerRenderer implements Renderer {
       case 'chunks':
         this.#events.chunks?.(message.statistics)
         break
+      case 'camera':
+        this.#events.camera?.(message)
+        break
       case 'ready':
         break
     }
@@ -261,8 +299,17 @@ class WorkerRenderer implements Renderer {
 }
 
 /**
+ * The keys the renderer uses, as its controls have them: the browser's default for each is
+ * prevented.
+ */
+const KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-'])
+
+/** A line the wheel scrolls, in CSS pixels, for a browser that scrolls by lines. */
+const LINE = 16
+
+/**
  * A canvas that fills its container, whose control goes to the worker. Its first size goes with it,
- * in `start`, and each size after that in `resize`.
+ * in `start`, and each size after that in `resize`. Its input goes in `input`.
  */
 class Canvas {
   readonly #element: HTMLCanvasElement
@@ -276,6 +323,12 @@ class Canvas {
     element.style.display = 'block'
     element.style.width = '100%'
     element.style.height = '100%'
+    // Focusable, for its keys; and its touches are its own drags, which don't pan or zoom the page.
+    element.tabIndex = 0
+    element.style.touchAction = 'none'
+    forwardInput(element, (input) => {
+      post({ type: 'input', input })
+    })
     container.append(element)
     let offscreen: OffscreenCanvas | undefined = element.transferControlToOffscreen()
     // The device-pixel box is the canvas's size in the screen's own pixels, whatever the display's
@@ -305,4 +358,58 @@ class Canvas {
     this.#observer.disconnect()
     this.#element.remove()
   }
+}
+
+/**
+ * Forwards the input on `element`: its pointers, each captured while it's down, so that a drag goes
+ * on beyond the canvas; its double-clicks; the wheel; and the keys the renderer uses. The browser's
+ * default for each is prevented: a scroll, the context menu, or a middle-click's autoscroll.
+ */
+function forwardInput(element: HTMLCanvasElement, forward: (input: Input) => void): void {
+  element.addEventListener('pointerdown', (event) => {
+    element.setPointerCapture(event.pointerId)
+    const { pointerId: pointer, button, shiftKey: shift, offsetX: x, offsetY: y } = event
+    forward({ kind: 'down', pointer, button, shift, x, y })
+  })
+  element.addEventListener('pointermove', (event) => {
+    if (element.hasPointerCapture(event.pointerId)) {
+      forward({ kind: 'move', pointer: event.pointerId, x: event.offsetX, y: event.offsetY })
+    }
+  })
+  // After the pointer's up or its cancel. When the canvas goes, the browser tells the document
+  // instead, and the worker ends the drag as the fresh canvas starts.
+  element.addEventListener('lostpointercapture', (event) => {
+    forward({ kind: 'up', pointer: event.pointerId })
+  })
+  element.addEventListener('dblclick', () => {
+    forward({ kind: 'double-click' })
+  })
+  element.addEventListener(
+    'wheel',
+    (event) => {
+      event.preventDefault()
+      const pixels =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? LINE
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? element.clientHeight
+            : 1
+      forward({ kind: 'wheel', delta: event.deltaY * pixels, x: event.offsetX, y: event.offsetY })
+    },
+    { passive: false },
+  )
+  element.addEventListener('keydown', (event) => {
+    if (KEYS.has(event.key) && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault()
+      forward({ kind: 'key', key: event.key, shift: event.shiftKey })
+    }
+  })
+  element.addEventListener('contextmenu', (event) => {
+    event.preventDefault()
+  })
+  element.addEventListener('mousedown', (event) => {
+    if (event.button === 1) {
+      event.preventDefault()
+    }
+  })
 }

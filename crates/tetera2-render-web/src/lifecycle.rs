@@ -5,13 +5,17 @@
 //!
 //! **Frames are drawn on demand** (tetera2's ADR-0001, decision 2): only when something changed
 //! since the last, in the next animation frame, which the changes before it share. A start, a
-//! resize to another size, and each change to what's drawn, which `worker.rs` reports, are
-//! changes. While nothing changes, nothing is drawn.
+//! resize to another size, input or a command that moves the camera, and each change to what's
+//! drawn, which `worker.rs` reports, are changes. While nothing changes, nothing is drawn.
+//!
+//! **The camera** is the controls' (`controls.rs`), and outlasts a canvas: it moves only while a
+//! canvas has a size, and the page is told where it is with the frame that draws from it.
 
 use std::mem;
 
-use tetera2_render::{Size, World};
+use tetera2_render::{Bounds, Camera, Size, World};
 
+use crate::controls::Controls;
 use crate::messages::{FromRenderer, ToRenderer};
 
 /// A start's number. A device's callbacks and a start's result carry it, so that those of a start
@@ -30,9 +34,9 @@ pub struct Start<C> {
 
 /// A started surface: the GPU's device, drawing on a canvas.
 pub trait Surface {
-    /// Draws `world` at `size`, configuring the canvas first if its size has changed. The surface
-    /// tells the page what the frame drew once the GPU has finished it.
-    fn draw(&mut self, size: Size, world: &World) -> Result<(), String>;
+    /// Draws `world` at `size` from `camera`, configuring the canvas first if its size has changed.
+    /// The surface tells the page what the frame drew once the GPU has finished it.
+    fn draw(&mut self, size: Size, world: &World, camera: &Camera) -> Result<(), String>;
 
     /// Gives up the device now, rather than when the garbage collector gets to it.
     fn destroy(self);
@@ -60,6 +64,8 @@ pub struct Lifecycle<S> {
     stale: bool,
     /// Whether an animation frame is asked for, and hasn't come yet.
     asked: bool,
+    /// The camera, and the input that moves it.
+    controls: Controls,
 }
 
 impl<S: Surface> Default for Lifecycle<S> {
@@ -69,21 +75,29 @@ impl<S: Surface> Default for Lifecycle<S> {
             state: State::Waiting,
             stale: false,
             asked: false,
+            controls: Controls::default(),
         }
     }
 }
 
 impl<S: Surface> Lifecycle<S> {
-    /// A message from the page: the start to run, if it asks for one, and the messages to post.
-    pub fn message<C>(&mut self, message: ToRenderer<C>) -> (Option<Start<C>>, Vec<FromRenderer>) {
+    /// A message from the page, with `world` drawn: the start to run, if it asks for one, and the
+    /// messages to post.
+    pub fn message<C>(
+        &mut self,
+        message: ToRenderer<C>,
+        world: &World,
+    ) -> (Option<Start<C>>, Vec<FromRenderer>) {
         match message {
             ToRenderer::Start { canvas, size } => {
                 if matches!(self.state, State::Stopped) {
                     let message = "The renderer has stopped, so it can't start again".to_owned();
                     return (None, vec![FromRenderer::Error { message }]);
                 }
-                // A new canvas replaces the old one, and any start still running for it.
+                // A new canvas replaces the old one, and any start still running for it, and any
+                // drag on it.
                 self.give_up();
+                self.controls.cancel();
                 self.attempt += 1;
                 self.state = State::Starting { size };
                 let start = Start {
@@ -108,9 +122,38 @@ impl<S: Surface> Lifecycle<S> {
                 self.state = State::Stopped;
                 (None, vec![FromRenderer::Stopped])
             }
+            ToRenderer::Input(input) => {
+                self.control(world, |controls, bounds, size| {
+                    controls.input(&input, bounds, size)
+                });
+                (None, vec![])
+            }
+            ToRenderer::Fit => {
+                self.control(world, Controls::fit);
+                (None, vec![])
+            }
+            ToRenderer::View(view) => {
+                self.control(world, |controls, bounds, size| {
+                    controls.view(view, bounds, size)
+                });
+                (None, vec![])
+            }
             // The subscription's, which `worker.rs` gives it.
             ToRenderer::Connect(_) => (None, vec![]),
         }
+    }
+
+    /// The controls move the camera as `moves` says, with the scene's meshes in `world` and the
+    /// canvas's size: a frame is drawn if it moved. Until a canvas has a size, it can't move.
+    fn control(
+        &mut self,
+        world: &World,
+        moves: impl FnOnce(&mut Controls, Option<&Bounds>, Size) -> bool,
+    ) {
+        let (State::Starting { size } | State::Drawing { size, .. }) = self.state else {
+            return;
+        };
+        self.stale |= moves(&mut self.controls, world.bounds().as_ref(), size);
     }
 
     /// A start has finished. A surface from a start that has been replaced is given up.
@@ -174,7 +217,8 @@ impl<S: Surface> Lifecycle<S> {
         wanted
     }
 
-    /// The animation frame asked for has come: `world` is drawn if something changed.
+    /// The animation frame asked for has come: `world` is drawn if something changed, and the page
+    /// told where the camera is, if it moved.
     pub fn frame(&mut self, world: &World) -> Vec<FromRenderer> {
         self.asked = false;
         let State::Drawing { surface, size } = &mut self.state else {
@@ -183,10 +227,11 @@ impl<S: Surface> Lifecycle<S> {
         if !mem::take(&mut self.stale) {
             return vec![];
         }
-        match surface.draw(*size, world) {
-            Ok(()) => vec![],
-            Err(message) => vec![FromRenderer::Error { message }],
-        }
+        let (camera, moved) = self.controls.camera(world.bounds().as_ref(), *size);
+        let failed = surface.draw(*size, world, &camera).err();
+        let moved = moved.map(FromRenderer::Camera);
+        let failed = failed.map(|message| FromRenderer::Error { message });
+        moved.into_iter().chain(failed).collect()
     }
 
     /// The device of a start reported an error that no code was waiting for: a validation error,
@@ -212,7 +257,10 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use tetera2_render::StandardView;
+
     use super::*;
+    use crate::messages::{CameraState, Input};
 
     /// What the fake surfaces did, in order.
     type Log = Rc<RefCell<Vec<String>>>;
@@ -225,7 +273,7 @@ mod tests {
     }
 
     impl Surface for Fake {
-        fn draw(&mut self, size: Size, _: &World) -> Result<(), String> {
+        fn draw(&mut self, size: Size, _: &World, _: &Camera) -> Result<(), String> {
             let drawn = size.clamped(1000);
             self.log.borrow_mut().push(format!(
                 "{} draws {}x{}",
@@ -275,9 +323,7 @@ mod tests {
 
         /// Sends `start` with a canvas named `canvas`, and returns the start's number.
         fn start(&mut self, canvas: &'static str, at: Size) -> Attempt {
-            let (start, posted) = self
-                .lifecycle
-                .message(ToRenderer::Start { canvas, size: at });
+            let (start, posted) = self.message(ToRenderer::Start { canvas, size: at });
             assert_eq!(posted, []);
             let start = start.expect("a start is asked for");
             assert_eq!(start.canvas, canvas);
@@ -289,18 +335,59 @@ mod tests {
             let attempt = self.start(name, at);
             let posted = self.lifecycle.started(attempt, Ok(self.surface(name)));
             assert_eq!(posted, [FromRenderer::Started]);
-            assert_eq!(self.frame(), []);
+            // The first frame of all tells the page where the camera is, and a fresh canvas's
+            // doesn't again: the camera's tests check which.
+            let posted = self.frame();
+            let camera = |message: &_| matches!(message, FromRenderer::Camera(_));
+            assert!(posted.iter().all(camera), "{posted:?}");
             attempt
         }
 
+        fn message(
+            &mut self,
+            message: ToRenderer<&'static str>,
+        ) -> (Option<Start<&'static str>>, Vec<FromRenderer>) {
+            self.lifecycle.message(message, &World::default())
+        }
+
+        /// Input on the canvas, which posts nothing.
+        fn input(&mut self, input: Input) {
+            let (start, posted) = self.message(ToRenderer::Input(input));
+            assert!(start.is_none());
+            assert_eq!(posted, []);
+        }
+
+        /// A drag by the main button from the canvas's top left corner, by `x` CSS pixels.
+        fn orbit(&mut self, x: f64) {
+            self.input(Input::Down {
+                pointer: 1,
+                button: 0,
+                shift: false,
+                at: [0.0, 0.0],
+            });
+            self.input(Input::Move {
+                pointer: 1,
+                at: [x, 0.0],
+            });
+            self.input(Input::Up { pointer: 1 });
+        }
+
+        /// Where the next frame tells the page the camera is.
+        fn camera(&mut self) -> CameraState {
+            match &self.frame()[..] {
+                [FromRenderer::Camera(state)] => *state,
+                other => panic!("the frame posted {other:?}"),
+            }
+        }
+
         fn resize(&mut self, to: Size) -> Vec<FromRenderer> {
-            let (start, posted) = self.lifecycle.message(ToRenderer::<&str>::Resize(to));
+            let (start, posted) = self.message(ToRenderer::Resize(to));
             assert!(start.is_none());
             posted
         }
 
         fn stop(&mut self) -> Vec<FromRenderer> {
-            let (start, posted) = self.lifecycle.message(ToRenderer::<&str>::Stop);
+            let (start, posted) = self.message(ToRenderer::Stop);
             assert!(start.is_none());
             posted
         }
@@ -331,7 +418,7 @@ mod tests {
             [] as [String; 0],
             "drawn in the next animation frame"
         );
-        assert_eq!(t.frame(), []);
+        t.camera();
         assert_eq!(t.log(), ["canvas draws 640x480"]);
     }
 
@@ -429,7 +516,13 @@ mod tests {
         let error = || FromRenderer::Error {
             message: "canvas can't draw".to_owned(),
         };
-        assert_eq!(t.frame(), [error()]);
+        // The camera is told of even so.
+        let posted = t.frame();
+        let failed = |message: &_| *message == error();
+        assert!(
+            matches!(&posted[..], [FromRenderer::Camera(_), last] if failed(last)),
+            "{posted:?}"
+        );
         t.resize(size(800, 600));
         assert_eq!(t.frame(), [error()]);
         assert_eq!(t.log(), ["canvas draws 300x150", "canvas draws 800x600"]);
@@ -570,12 +663,81 @@ mod tests {
         let mut t = Test::new();
         t.stop();
 
-        let (start, posted) = t.lifecycle.message(ToRenderer::Start {
+        let (start, posted) = t.message(ToRenderer::Start {
             canvas: "canvas",
             size: size(300, 150),
         });
 
         assert!(start.is_none());
         assert!(matches!(&posted[..], [FromRenderer::Error { .. }]));
+    }
+
+    #[test]
+    fn input_that_moves_the_camera_draws_a_frame_that_tells_the_page_where_it_is() {
+        let mut t = Test::new();
+        let attempt = t.start("canvas", size(300, 150));
+        t.lifecycle.started(attempt, Ok(t.surface("canvas")));
+        let first = t.camera();
+        t.log();
+
+        // A pointer down, or up, moves nothing.
+        t.input(Input::Down {
+            pointer: 1,
+            button: 0,
+            shift: false,
+            at: [10.0, 10.0],
+        });
+        t.input(Input::Up { pointer: 1 });
+        assert!(!t.lifecycle.ask());
+
+        t.orbit(40.0);
+        let moved = t.camera();
+        assert_ne!(moved.eye, first.eye);
+        assert_eq!(moved.target, first.target);
+        assert_eq!(t.log(), ["canvas draws 300x150"]);
+
+        // A frame for something else draws from the camera where it is, and doesn't tell it.
+        t.lifecycle.changed();
+        assert_eq!(t.frame(), []);
+    }
+
+    #[test]
+    fn the_camera_moves_only_while_a_canvas_has_a_size() {
+        let mut t = Test::new();
+        for message in [ToRenderer::Fit, ToRenderer::View(StandardView::Top)] {
+            let (start, posted) = t.message(message);
+            assert!(start.is_none());
+            assert_eq!(posted, []);
+        }
+        t.orbit(40.0);
+        assert!(!t.lifecycle.ask());
+
+        // While the start runs, it has the size the start draws at.
+        let attempt = t.start("canvas", size(300, 150));
+        t.message(ToRenderer::View(StandardView::Top));
+        t.lifecycle.started(attempt, Ok(t.surface("canvas")));
+        let top = t.camera();
+        let up = [0.0, 1.0, 0.0];
+        assert!((0..3).all(|axis| (top.up[axis] - up[axis]).abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_fresh_canvas_ends_the_drag_on_the_last_one() {
+        let mut t = Test::new();
+        let first = t.drawing("first", size(300, 150));
+        t.input(Input::Down {
+            pointer: 1,
+            button: 0,
+            shift: false,
+            at: [0.0, 0.0],
+        });
+        t.lifecycle.lost(first, "lost".to_owned());
+        t.drawing("second", size(300, 150));
+
+        t.input(Input::Move {
+            pointer: 1,
+            at: [40.0, 0.0],
+        });
+        assert!(!t.lifecycle.ask(), "its moves move nothing");
     }
 }
