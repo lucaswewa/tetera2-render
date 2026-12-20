@@ -65,6 +65,23 @@ export interface ChunkStatistics {
   readonly connected: boolean
 }
 
+/** What a frame drew, and what it took. */
+export interface FrameStatistics {
+  /** Its width, in device pixels. */
+  readonly width: number
+  /** Its height, in device pixels. */
+  readonly height: number
+  /** Its time in milliseconds, from the start of its draw until the GPU had finished it. */
+  readonly time: number
+  /** The triangles it drew. */
+  readonly triangles: number
+  /**
+   * The bytes the renderer has on the GPU: its clusters, its depth buffer and its pass's buffers.
+   * The canvas's own textures are the browser's, and aren't counted.
+   */
+  readonly bytes: number
+}
+
 /** What the page tells the renderer's worker. */
 export type ToRenderer =
   | {
@@ -108,12 +125,13 @@ export type FromRenderer =
       /** The worker has a GPU device and draws on the canvas. */
       readonly type: 'started'
     }
-  | {
-      /** A frame is drawn, at this size in device pixels. */
+  | ({
+      /**
+       * The GPU has finished a frame. Frames are drawn on demand: none comes while nothing
+       * changes.
+       */
       readonly type: 'frame'
-      readonly width: number
-      readonly height: number
-    }
+    } & FrameStatistics)
   | {
       /**
        * The GPU device was lost. Nothing draws until the worker is started again on a fresh

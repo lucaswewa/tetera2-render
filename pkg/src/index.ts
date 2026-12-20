@@ -11,11 +11,16 @@
  * Once connected to a core, the worker follows the core's scene itself, on a WebSocket of its own
  * (ADR-0002, decision 4): it resumes after a lost connection, and the page is told what changed. It
  * fetches the chunks of the scene's meshes on another (decision 5), and the page is told how many.
+ * It draws them lit, and until then, a test scene.
+ *
+ * It draws only when something changes (ADR-0001, decision 2): the scene, the chunks on the GPU, or
+ * the canvas's size. While nothing does, no frame is drawn, and the page is told of none.
  */
 
 import type {
   ChunkStatistics,
   Core,
+  FrameStatistics,
   FromRenderer,
   SceneUpdate,
   Size,
@@ -25,6 +30,7 @@ import type {
 export type {
   ChunkStatistics,
   Core,
+  FrameStatistics,
   FromRenderer,
   SceneEntity,
   SceneUpdate,
@@ -36,8 +42,8 @@ export type {
 export interface RendererEvents {
   /** Drawing has started: first before `startRenderer` resolves, then on each fresh canvas. */
   readonly started?: () => void
-  /** A frame is drawn, at this size in device pixels. */
-  readonly frame?: (width: number, height: number) => void
+  /** The GPU has finished a frame: what it drew, and what it took. */
+  readonly frame?: (frame: FrameStatistics) => void
   /** The GPU device was lost. The renderer starts again on a fresh canvas. */
   readonly deviceLost?: (message: string) => void
   /**
@@ -77,8 +83,9 @@ export interface Renderer {
  * Starts the renderer in `container`, which it fills with a canvas. Give the container a size of
  * its own: the canvas takes it, in device pixels, so that it stays sharp at any zoom.
  *
- * It resolves once the first frame is drawn. It rejects, with the worker stopped and the canvas
- * removed, when the worker's script or its wasm can't be loaded, or the GPU can't be opened.
+ * It resolves once the worker draws: its first frame follows, in the next animation frame. It
+ * rejects, with the worker stopped and the canvas removed, when the worker's script or its wasm
+ * can't be loaded, or the GPU can't be opened.
  */
 export async function startRenderer(
   container: HTMLElement,
@@ -208,7 +215,7 @@ class WorkerRenderer implements Renderer {
         this.#events.started?.()
         break
       case 'frame':
-        this.#events.frame?.(message.width, message.height)
+        this.#events.frame?.(message)
         break
       case 'device-lost':
         this.#events.deviceLost?.(message.message)

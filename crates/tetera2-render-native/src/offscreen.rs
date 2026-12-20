@@ -1,6 +1,6 @@
 //! Drawing offscreen on WARP, and reading the image back.
 
-use tetera2_render::TestTriangle;
+use tetera2_render::{Cache, Camera, Depth, Drawn, MeshPass, TestTriangle, World};
 
 /// An image read back from the GPU: RGBA, eight bits a channel, in sRGB, as a screen would show
 /// it. Rows run from the top, and pixels from the left.
@@ -83,16 +83,64 @@ impl Offscreen {
         &self.device
     }
 
+    /// The device's queue, for the work a test gives it.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     /// Draws the test scene, the clear and the triangle, at `width` by `height` pixels, and reads
     /// it back.
     pub fn draw_test_triangle(&self, width: u32, height: u32) -> Result<Image, String> {
+        let texture = self.target(width, height)?;
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        TestTriangle::new(&self.device, FORMAT).draw(&mut encoder, &view);
+        self.read_back(encoder, &texture)
+    }
+
+    /// Draws `world`, whose clusters `cache` has on this device, at `width` by `height` pixels, as
+    /// the page draws a scene it follows: the mesh pass, with a camera that frames the world. Reads
+    /// it back, with what it drew.
+    pub fn draw(
+        &self,
+        world: &World,
+        cache: &Cache,
+        width: u32,
+        height: u32,
+    ) -> Result<(Image, Drawn), String> {
+        let texture = self.target(width, height)?;
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = Depth::new(&self.device, width, height);
+        let aspect = f64::from(width) / f64::from(height);
+        let camera = Camera::framing(world.bounds().as_ref(), aspect);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut pass = MeshPass::new(&self.device, FORMAT);
+        let drawn = pass.draw(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &view,
+            &depth,
+            world,
+            cache,
+            &camera,
+        );
+        Ok((self.read_back(encoder, &texture)?, drawn))
+    }
+
+    /// A texture to draw on and read back, of `width` by `height` pixels.
+    fn target(&self, width: u32, height: u32) -> Result<wgpu::Texture, String> {
         let largest = self.device.limits().max_texture_dimension_2d;
         if !(1..=largest).contains(&width) || !(1..=largest).contains(&height) {
             return Err(format!(
                 "WARP can't draw {width} × {height} pixels: each side is from 1 to {largest}"
             ));
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        Ok(self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
             size: wgpu::Extent3d {
                 width,
@@ -105,13 +153,7 @@ impl Offscreen {
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        TestTriangle::new(&self.device, FORMAT).draw(&mut encoder, &view);
-        self.read_back(encoder, &texture)
+        }))
     }
 
     /// Copies `texture` into a buffer after the work in `encoder`, and waits for it.

@@ -1,4 +1,4 @@
-//! The test scene: a clear and a triangle, drawn until the scene has meshes of its own.
+//! The test scene: a clear and a triangle, drawn until the renderer follows a scene of its own.
 
 /// A colour as the screen shows it: sRGB, eight bits a channel. A pixel read back from the screen
 /// holds these values.
@@ -9,14 +9,16 @@ impl Srgb {
     /// The colour in linear light, which shaders and clears are given. Drawn through an sRGB view,
     /// it's encoded back into this colour as it's written.
     pub fn linear(self) -> [f64; 3] {
-        self.0.map(|channel| {
-            let c = f64::from(channel) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        })
+        self.0.map(|channel| linear(f64::from(channel) / 255.0))
+    }
+}
+
+/// An sRGB channel, from 0 to 1, in linear light.
+pub(crate) fn linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
     }
 }
 

@@ -5,7 +5,8 @@
 //! - **What the scene needs:** each `mesh` entity's mesh frame, which its data names, and the
 //!   clusters that each mesh frame lists, once it's here. A mesh frame is kept while an entity
 //!   names it, and a cluster while a mesh frame kept lists it, so entities that share a chunk
-//!   share its request and its copy.
+//!   share its request and its copy. The world drawn keeps each mesh frame decoded until the
+//!   fetcher lets it go.
 //! - **By priority:** mesh frames first, as they name the clusters, then the clusters, the
 //!   coarsest level's first. Every level is fetched, until R4.1 chooses them by the view.
 //! - **Clusters go to the GPU,** decoded with the protocol's decoders, so they're fetched only
@@ -26,7 +27,6 @@ use std::time::Duration;
 
 use tetera2_protocol::data::{Answer, Requests, Response};
 use tetera2_protocol::mesh::{Cluster, Contents, Mesh};
-use tetera2_protocol::scene::Entity;
 use tetera2_protocol::{EntityId, Handle};
 use tetera2_render::{Applied, Scene};
 
@@ -54,6 +54,10 @@ pub enum Effect {
     Upload { handle: Handle, contents: Contents },
     /// Destroys a cluster's buffers in the GPU's cache.
     Release { handle: Handle },
+    /// Gives the world drawn a mesh frame decoded, by its handle.
+    Keep { handle: Handle, mesh: Mesh },
+    /// Takes a mesh frame from the world drawn: nothing names it now.
+    LetGo { handle: Handle },
     /// Tells the page.
     Post(FromRenderer),
 }
@@ -231,7 +235,8 @@ impl Fetcher {
             .map(|(id, _)| id)
             .chain(&applied.changed);
         for &id in named {
-            self.name(id, scene.get(id).and_then(mesh), &mut effects);
+            let mesh = scene.get(id).and_then(tetera2_render::mesh_frame);
+            self.name(id, mesh, &mut effects);
         }
         for &id in &applied.removed {
             self.name(id, None, &mut effects);
@@ -384,6 +389,7 @@ impl Fetcher {
                 for (cluster, _) in self.listed.remove(&handle).unwrap_or_default() {
                     self.unneed(Kind::Cluster, cluster, effects);
                 }
+                effects.push(Effect::LetGo { handle });
             }
             (Fetch::Here, Kind::Cluster) => {
                 self.statistics.on_gpu -= 1;
@@ -447,6 +453,7 @@ impl Fetcher {
                 Ok(mesh) => {
                     self.here(Kind::Mesh, handle);
                     let listed = listing(&mesh);
+                    effects.push(Effect::Keep { handle, mesh });
                     for &(cluster, priority) in &listed {
                         self.need(Kind::Cluster, cluster, priority, effects);
                     }
@@ -583,15 +590,6 @@ impl Fetcher {
     }
 }
 
-/// The mesh frame that `entity` names, if it's a mesh.
-fn mesh(entity: &Entity) -> Option<Handle> {
-    if entity.kind == "mesh" {
-        entity.data.get("mesh").copied()
-    } else {
-        None
-    }
-}
-
 /// The clusters a mesh frame lists, each with its priority: its level's, the coarsest highest.
 fn listing(mesh: &Mesh) -> Vec<(Handle, u32)> {
     // Levels come finest first, so each later one is coarser.
@@ -609,7 +607,7 @@ mod tests {
     use tetera2_protocol::Version;
     use tetera2_protocol::data::{ClientFrame, Status};
     use tetera2_protocol::mesh::{ClusterBox, Level, Vertex};
-    use tetera2_protocol::scene::{Change, Data, Material, Operation, Transform};
+    use tetera2_protocol::scene::{Change, Data, Entity, Material, Operation, Transform};
 
     use super::*;
 
@@ -724,6 +722,24 @@ mod tests {
             _ => None,
         });
         releases.collect()
+    }
+
+    /// The mesh frames that `effects` give the world.
+    fn kept(effects: &[Effect]) -> Vec<Handle> {
+        let kept = effects.iter().filter_map(|effect| match effect {
+            Effect::Keep { handle, .. } => Some(*handle),
+            _ => None,
+        });
+        kept.collect()
+    }
+
+    /// The mesh frames that `effects` take from the world.
+    fn let_go(effects: &[Effect]) -> Vec<Handle> {
+        let let_go = effects.iter().filter_map(|effect| match effect {
+            Effect::LetGo { handle } => Some(*handle),
+            _ => None,
+        });
+        let_go.collect()
     }
 
     fn errors(effects: &[Effect]) -> Vec<&str> {
@@ -850,6 +866,34 @@ mod tests {
     }
 
     #[test]
+    fn the_world_has_each_mesh_frame_here_until_nothing_names_it() {
+        let mut test = Test::new(true);
+        test.add(1, 10);
+        test.add(2, 10);
+        let frame = mesh_frame(&[&[1]]);
+
+        let effects = test.answer(1, 10, &frame);
+
+        let keep = Effect::Keep {
+            handle: handle(10),
+            mesh: Mesh::decode(&frame).unwrap(),
+        };
+        assert_eq!(kept(&effects), [handle(10)]);
+        assert!(effects.contains(&keep), "{effects:?}");
+        // Another entity that names it shares it.
+        assert!(kept(&test.add(3, 10)).is_empty());
+        // Until the last of them goes.
+        assert!(let_go(&test.remove(1)).is_empty());
+        assert!(let_go(&test.remove(2)).is_empty());
+        assert_eq!(let_go(&test.remove(3)), [handle(10)]);
+        // A lost socket or device keeps it, as the next core's content is the same.
+        test.add(4, 10);
+        assert!(kept(&test.reconnect()).is_empty());
+        let effects = test.fetcher.device(false);
+        assert!(let_go(&effects).is_empty() && kept(&effects).is_empty());
+    }
+
+    #[test]
     fn clusters_wait_for_a_device_then_go_to_it() {
         let mut test = Test::new(false);
         test.add(1, 10);
@@ -916,6 +960,10 @@ mod tests {
         assert_eq!(cancels(&test.remove(3)), [4]);
         let effects = test.answer(4, 1, &cluster_frame());
         assert!(uploads(&effects).is_empty(), "{effects:?}");
+        // Nor is a mesh frame's that crosses its cancellation given to the world, nor let go.
+        test.add(5, 13);
+        assert!(let_go(&test.remove(5)).is_empty());
+        assert!(kept(&test.answer(5, 13, &mesh_frame(&[&[1]]))).is_empty());
 
         let statistics = test.fetcher.statistics();
         let counts = (
@@ -923,7 +971,7 @@ mod tests {
             statistics.received,
             statistics.cancelled,
         );
-        assert_eq!(counts, (4, 1, 3));
+        assert_eq!(counts, (5, 1, 4));
         assert_eq!((statistics.in_flight, statistics.on_gpu), (0, 0));
     }
 

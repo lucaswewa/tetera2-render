@@ -38,13 +38,8 @@ pub enum FromRenderer {
     },
     /// The worker has a device and draws on the canvas.
     Started,
-    /// A frame is drawn.
-    Frame {
-        /// Its width, in device pixels.
-        width: u32,
-        /// Its height, in device pixels.
-        height: u32,
-    },
+    /// The GPU has finished a frame. Frames are drawn on demand: none comes while nothing changes.
+    Frame(FrameStatistics),
     /// The GPU device was lost. Nothing draws until the page starts the worker again on a fresh
     /// canvas: after the browser's GPU process restarts, the old one never shows a frame again.
     DeviceLost {
@@ -90,6 +85,22 @@ pub enum FromRenderer {
     },
     /// The chunk fetcher's statistics have changed.
     Chunks(Statistics),
+}
+
+/// What a frame drew, and what it took.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameStatistics {
+    /// Its width, in device pixels.
+    pub width: u32,
+    /// Its height, in device pixels.
+    pub height: u32,
+    /// Its time in milliseconds, from the start of its draw until the GPU had finished it.
+    pub time: f64,
+    /// The triangles it drew.
+    pub triangles: u64,
+    /// The bytes the renderer has on the GPU: its clusters, its depth buffer and its pass's
+    /// buffers.
+    pub bytes: u64,
 }
 
 /// A size from the page, whose numbers are JavaScript's: any number at all. Its pixels are

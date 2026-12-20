@@ -2,8 +2,16 @@
 //! connect to the subscription and the fetcher (`socket.rs`), and their answers posted back. The
 //! starts it asks for run as tasks of their own, since a device is asynchronous to get.
 //!
-//! The fetcher's clusters go to the GPU's cache on the device drawing, so the fetcher is told
-//! each time a device starts drawing, or the one drawing goes.
+//! - **The fetcher's clusters go to the GPU's cache** on the device drawing, so the fetcher is
+//!   told each time a device starts drawing, or the one drawing goes.
+//! - **The world drawn** follows the scene, and holds the mesh frames the fetcher keeps.
+//! - **Frames are drawn in animation frames,** asked for after each event that changes what's
+//!   drawn, if the lifecycle wants one.
+//!
+//! Its state is in thread-locals, borrowed in one order only: `socket.rs` gives the world the scene
+//! while it borrows its own, and a frame draws the world while it borrows the lifecycle. Nothing
+//! borrows the world while it borrows the lifecycle, nor `socket.rs`'s state while it borrows
+//! either.
 
 use std::cell::RefCell;
 
@@ -13,11 +21,12 @@ use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, OffscreenCanvas};
 
 use tetera2_protocol::Handle;
-use tetera2_protocol::mesh::Contents;
+use tetera2_protocol::mesh::{Contents, Mesh};
+use tetera2_render::{Applied, Scene, World};
 
 use crate::gpu::Gpu;
 use crate::lifecycle::{Attempt, Lifecycle, Start};
-use crate::messages::{FromRenderer, ToRenderer, size_from_page};
+use crate::messages::{FrameStatistics, FromRenderer, ToRenderer, size_from_page};
 use crate::socket;
 use crate::subscription::Core;
 
@@ -25,6 +34,10 @@ thread_local! {
     /// The worker's lifecycle. A worker has one thread, and wgpu's callbacks must be `Send`, so
     /// they reach it here, with only their start's number, rather than through a reference.
     static LIFECYCLE: RefCell<Lifecycle<Gpu>> = RefCell::new(Lifecycle::default());
+    /// The world drawn.
+    static WORLD: RefCell<World> = RefCell::new(World::default());
+    /// The animation frame's callback, made once.
+    static FRAME: Closure<dyn Fn(f64)> = Closure::new(|_: f64| frame());
 }
 
 /// Starts the message loop, then tells the page that the renderer is ready. The worker's script
@@ -59,14 +72,75 @@ fn receive(data: &JsValue) {
     // answers do: after `stopped`, the page terminates the worker.
     device();
     answers.iter().for_each(post);
+    schedule();
     if let Some(Start { attempt, canvas }) = start {
         wasm_bindgen_futures::spawn_local(async move {
             let result = Gpu::start(canvas, attempt).await;
             let answers = LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.started(attempt, result));
             answers.iter().for_each(post);
             device();
+            schedule();
         });
     }
+}
+
+/// Asks for an animation frame, if the lifecycle wants one.
+fn schedule() {
+    if !LIFECYCLE.with_borrow_mut(Lifecycle::ask) {
+        return;
+    }
+    let asked = FRAME.with(|frame| scope().request_animation_frame(frame.as_ref().unchecked_ref()));
+    if let Err(e) = asked {
+        let message = format!("The worker can't ask for an animation frame: {e:?}");
+        post(&FromRenderer::Error { message });
+    }
+}
+
+/// The animation frame asked for: the world is drawn, if something changed.
+fn frame() {
+    let answers =
+        WORLD.with_borrow(|world| LIFECYCLE.with_borrow_mut(|lifecycle| lifecycle.frame(world)));
+    answers.iter().for_each(post);
+}
+
+/// What's drawn has changed: a frame is asked for.
+fn changed() {
+    LIFECYCLE.with_borrow_mut(Lifecycle::changed);
+    schedule();
+}
+
+/// The scene has changed as `applied` says.
+pub(crate) fn follow(scene: &Scene, applied: &Applied) {
+    if WORLD.with_borrow_mut(|world| world.follow(scene, applied)) {
+        changed();
+    }
+}
+
+/// The fetcher has the mesh frame `handle`: `mesh`.
+pub(crate) fn keep(handle: Handle, mesh: Mesh) {
+    WORLD.with_borrow_mut(|world| world.keep(handle, mesh));
+    changed();
+}
+
+/// The fetcher has let the mesh frame `handle` go.
+pub(crate) fn let_go(handle: &Handle) {
+    WORLD.with_borrow_mut(|world| world.let_go(handle));
+    changed();
+}
+
+/// The GPU has finished a frame of start `attempt`: the page is told, if that start's surface is
+/// still the one drawing.
+pub(crate) fn drawn(attempt: Attempt, statistics: FrameStatistics) {
+    if LIFECYCLE.with_borrow(|lifecycle| lifecycle.draws(attempt)) {
+        post(&FromRenderer::Frame(statistics));
+    }
+}
+
+/// The time in milliseconds since the worker started, to a fraction of one.
+pub(crate) fn now() -> f64 {
+    scope()
+        .performance()
+        .map_or(0.0, |performance| performance.now())
 }
 
 /// A device's lost callback: the browser lost it, or the worker destroyed it.
@@ -84,20 +158,24 @@ fn device() {
 
 /// Uploads a cluster the fetcher decoded to the device drawing.
 pub(crate) fn upload(handle: Handle, contents: &Contents) {
-    LIFECYCLE.with_borrow_mut(|lifecycle| {
-        if let Some(gpu) = lifecycle.drawing() {
-            gpu.upload(handle, contents);
-        }
+    let uploaded = LIFECYCLE.with_borrow_mut(|lifecycle| {
+        let gpu = lifecycle.drawing();
+        gpu.is_some_and(|gpu| gpu.upload(handle, contents))
     });
+    if uploaded {
+        changed();
+    }
 }
 
 /// Destroys a cluster's buffers on the device drawing.
 pub(crate) fn release(handle: &Handle) {
-    LIFECYCLE.with_borrow_mut(|lifecycle| {
-        if let Some(gpu) = lifecycle.drawing() {
-            gpu.release(handle);
-        }
+    let released = LIFECYCLE.with_borrow_mut(|lifecycle| {
+        let gpu = lifecycle.drawing();
+        gpu.is_some_and(|gpu| gpu.release(handle))
     });
+    if released {
+        changed();
+    }
 }
 
 /// A device's error that nothing was waiting for.
@@ -176,9 +254,12 @@ pub(crate) fn post(message: &FromRenderer) {
             "ready"
         }
         FromRenderer::Started => "started",
-        FromRenderer::Frame { width, height } => {
-            set("width", JsValue::from(*width));
-            set("height", JsValue::from(*height));
+        FromRenderer::Frame(statistics) => {
+            set("width", JsValue::from(statistics.width));
+            set("height", JsValue::from(statistics.height));
+            set("time", JsValue::from_f64(statistics.time));
+            set("triangles", number(statistics.triangles));
+            set("bytes", number(statistics.bytes));
             "frame"
         }
         FromRenderer::DeviceLost { message } => {

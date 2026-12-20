@@ -3,19 +3,28 @@
 //! natively: `tetera2-render-web` runs it in a Web Worker on WebGPU, and `tetera2-render-native`
 //! headless on WARP.
 //!
-//! So far it draws a test scene, a clear and a triangle, on any view the platform gives it. It keeps
-//! the core's scene, which the worker follows ([`Scene`]), and the clusters of its meshes on the
-//! GPU, by their content hashes ([`Cache`]), without drawing them yet.
+//! - **The scene** the worker follows, the core's ([`Scene`]), and the meshes it draws of it
+//!   ([`World`]).
+//! - **The clusters of its meshes on the GPU,** by their content hashes ([`Cache`]).
+//! - **The mesh pass** ([`MeshPass`]): the meshes lit, placed relative to the camera, with depth
+//!   in reversed Z ([`Camera`]).
+//! - **The test scene,** a clear and a triangle ([`TestTriangle`]), until a scene is followed.
 
 mod cache;
+mod camera;
+mod mesh;
 mod scene;
 mod size;
 mod triangle;
+mod world;
 
 pub use cache::{Cache, ClusterBuffers};
+pub use camera::{Bounds, Camera, FIELD_OF_VIEW, Relative};
+pub use mesh::{DEPTH, Depth, Drawn, MeshPass};
 pub use scene::{Applied, Disagreement, Scene};
 pub use size::Size;
 pub use triangle::{CLEAR, Srgb, TRIANGLE, TestTriangle};
+pub use world::{Placed, World, level, mesh_frame};
 
 /// The renderer's version: the workspace's, which every crate and the package share, and which the
 /// release's tag names, `v<version>`.

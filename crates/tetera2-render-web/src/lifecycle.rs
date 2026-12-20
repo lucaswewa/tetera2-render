@@ -1,10 +1,16 @@
-//! The worker's lifecycle: a canvas started, resized, lost and stopped. This is the message loop's
-//! logic without its platform, so its tests run natively. `worker.rs` hands it each message, runs
-//! the starts it asks for, which are asynchronous, and posts the messages it answers with.
+//! The worker's lifecycle: a canvas started, resized, lost and stopped, and its frames. This is the
+//! message loop's logic without its platform, so its tests run natively. `worker.rs` hands it each
+//! message, runs the starts it asks for, which are asynchronous, asks for the animation frames it
+//! wants, and posts the messages it answers with.
+//!
+//! **Frames are drawn on demand** (tetera2's ADR-0001, decision 2): only when something changed
+//! since the last, in the next animation frame, which the changes before it share. A start, a
+//! resize to another size, and each change to what's drawn, which `worker.rs` reports, are
+//! changes. While nothing changes, nothing is drawn.
 
 use std::mem;
 
-use tetera2_render::Size;
+use tetera2_render::{Size, World};
 
 use crate::messages::{FromRenderer, ToRenderer};
 
@@ -24,9 +30,9 @@ pub struct Start<C> {
 
 /// A started surface: the GPU's device, drawing on a canvas.
 pub trait Surface {
-    /// Draws a frame at `size`, configuring the canvas first if its size has changed. Returns the
-    /// size drawn, which the device may have had to make smaller.
-    fn draw(&mut self, size: Size) -> Result<Size, String>;
+    /// Draws `world` at `size`, configuring the canvas first if its size has changed. The surface
+    /// tells the page what the frame drew once the GPU has finished it.
+    fn draw(&mut self, size: Size, world: &World) -> Result<(), String>;
 
     /// Gives up the device now, rather than when the garbage collector gets to it.
     fn destroy(self);
@@ -50,6 +56,10 @@ enum State<S> {
 pub struct Lifecycle<S> {
     attempt: Attempt,
     state: State<S>,
+    /// Whether something changed since the last frame was drawn.
+    stale: bool,
+    /// Whether an animation frame is asked for, and hasn't come yet.
+    asked: bool,
 }
 
 impl<S: Surface> Default for Lifecycle<S> {
@@ -57,6 +67,8 @@ impl<S: Surface> Default for Lifecycle<S> {
         Lifecycle {
             attempt: 0,
             state: State::Waiting,
+            stale: false,
+            asked: false,
         }
     }
 }
@@ -80,17 +92,17 @@ impl<S: Surface> Lifecycle<S> {
                 };
                 (Some(start), vec![])
             }
-            ToRenderer::Resize(new) => match &mut self.state {
-                State::Starting { size } => {
-                    *size = new;
-                    (None, vec![])
+            ToRenderer::Resize(new) => {
+                match &mut self.state {
+                    State::Starting { size } => *size = new,
+                    State::Drawing { size, .. } if *size != new => {
+                        *size = new;
+                        self.stale = true;
+                    }
+                    State::Drawing { .. } | State::Waiting | State::Stopped => {}
                 }
-                State::Drawing { size, .. } => {
-                    *size = new;
-                    (None, vec![self.draw()])
-                }
-                State::Waiting | State::Stopped => (None, vec![]),
-            },
+                (None, vec![])
+            }
             ToRenderer::Stop => {
                 self.give_up();
                 self.state = State::Stopped;
@@ -115,7 +127,8 @@ impl<S: Surface> Lifecycle<S> {
         match result {
             Ok(surface) => {
                 self.state = State::Drawing { surface, size };
-                vec![FromRenderer::Started, self.draw()]
+                self.stale = true;
+                vec![FromRenderer::Started]
             }
             Err(message) => {
                 self.state = State::Waiting;
@@ -142,6 +155,40 @@ impl<S: Surface> Lifecycle<S> {
         }
     }
 
+    /// Whether the surface of start `attempt` is the one drawing: a frame it finishes is told of
+    /// only then.
+    pub fn draws(&self, attempt: Attempt) -> bool {
+        attempt == self.attempt && matches!(self.state, State::Drawing { .. })
+    }
+
+    /// What's drawn has changed: the scene's meshes, or what the GPU has of them.
+    pub fn changed(&mut self) {
+        self.stale = true;
+    }
+
+    /// Whether to ask for an animation frame now: when a surface draws, something has changed,
+    /// and none is asked for already.
+    pub fn ask(&mut self) -> bool {
+        let wanted = self.stale && !self.asked && matches!(self.state, State::Drawing { .. });
+        self.asked |= wanted;
+        wanted
+    }
+
+    /// The animation frame asked for has come: `world` is drawn if something changed.
+    pub fn frame(&mut self, world: &World) -> Vec<FromRenderer> {
+        self.asked = false;
+        let State::Drawing { surface, size } = &mut self.state else {
+            return vec![];
+        };
+        if !mem::take(&mut self.stale) {
+            return vec![];
+        }
+        match surface.draw(*size, world) {
+            Ok(()) => vec![],
+            Err(message) => vec![FromRenderer::Error { message }],
+        }
+    }
+
     /// The device of a start reported an error that no code was waiting for: a validation error,
     /// say. Only the one drawing counts.
     pub fn gpu_error(&self, attempt: Attempt, message: String) -> Vec<FromRenderer> {
@@ -149,19 +196,6 @@ impl<S: Surface> Lifecycle<S> {
             return vec![];
         }
         vec![FromRenderer::Error { message }]
-    }
-
-    fn draw(&mut self) -> FromRenderer {
-        let State::Drawing { surface, size } = &mut self.state else {
-            unreachable!("only a surface that's drawing draws");
-        };
-        match surface.draw(*size) {
-            Ok(drawn) => FromRenderer::Frame {
-                width: drawn.width,
-                height: drawn.height,
-            },
-            Err(message) => FromRenderer::Error { message },
-        }
     }
 
     /// Destroys the surface, if one is drawing, and waits for a canvas. A start still running is
@@ -191,7 +225,7 @@ mod tests {
     }
 
     impl Surface for Fake {
-        fn draw(&mut self, size: Size) -> Result<Size, String> {
+        fn draw(&mut self, size: Size, _: &World) -> Result<(), String> {
             let drawn = size.clamped(1000);
             self.log.borrow_mut().push(format!(
                 "{} draws {}x{}",
@@ -200,7 +234,7 @@ mod tests {
             if self.fails {
                 return Err(format!("{} can't draw", self.name));
             }
-            Ok(drawn)
+            Ok(())
         }
 
         fn destroy(self) {
@@ -221,10 +255,6 @@ mod tests {
             height,
             device_pixel_ratio: 1.0,
         }
-    }
-
-    fn frame(width: u32, height: u32) -> FromRenderer {
-        FromRenderer::Frame { width, height }
     }
 
     impl Test {
@@ -254,11 +284,12 @@ mod tests {
             start.attempt
         }
 
-        /// Starts a surface named `name`, at `at`, and checks that it draws.
+        /// Starts a surface named `name`, at `at`, and draws its first frame.
         fn drawing(&mut self, name: &'static str, at: Size) -> Attempt {
             let attempt = self.start(name, at);
             let posted = self.lifecycle.started(attempt, Ok(self.surface(name)));
-            assert_eq!(posted, [FromRenderer::Started, frame(at.width, at.height)]);
+            assert_eq!(posted, [FromRenderer::Started]);
+            assert_eq!(self.frame(), []);
             attempt
         }
 
@@ -274,6 +305,12 @@ mod tests {
             posted
         }
 
+        /// Asks for an animation frame, which must be wanted, and draws it.
+        fn frame(&mut self) -> Vec<FromRenderer> {
+            assert!(self.lifecycle.ask(), "a frame is wanted");
+            self.lifecycle.frame(&World::default())
+        }
+
         fn log(&self) -> Vec<String> {
             self.log.take()
         }
@@ -284,10 +321,17 @@ mod tests {
         let mut t = Test::new();
         let attempt = t.start("canvas", size(300, 150));
         assert_eq!(t.resize(size(640, 480)), []);
+        assert!(!t.lifecycle.ask(), "nothing draws yet");
 
         let posted = t.lifecycle.started(attempt, Ok(t.surface("canvas")));
 
-        assert_eq!(posted, [FromRenderer::Started, frame(640, 480)]);
+        assert_eq!(posted, [FromRenderer::Started]);
+        assert_eq!(
+            t.log(),
+            [] as [String; 0],
+            "drawn in the next animation frame"
+        );
+        assert_eq!(t.frame(), []);
         assert_eq!(t.log(), ["canvas draws 640x480"]);
     }
 
@@ -297,7 +341,9 @@ mod tests {
         t.drawing("canvas", size(300, 150));
         t.log();
 
-        assert_eq!(t.resize(size(800, 600)), [frame(800, 600)]);
+        assert_eq!(t.resize(size(800, 600)), []);
+
+        assert_eq!(t.frame(), []);
         assert_eq!(t.log(), ["canvas draws 800x600"]);
     }
 
@@ -305,8 +351,51 @@ mod tests {
     fn a_frame_has_the_size_the_device_could_draw() {
         let mut t = Test::new();
         t.drawing("canvas", size(300, 150));
+        t.log();
 
-        assert_eq!(t.resize(size(5000, 600)), [frame(1000, 600)]);
+        t.resize(size(5000, 600));
+
+        t.frame();
+        assert_eq!(t.log(), ["canvas draws 1000x600"]);
+    }
+
+    #[test]
+    fn nothing_is_drawn_while_nothing_changes() {
+        let mut t = Test::new();
+        t.drawing("canvas", size(300, 150));
+        t.log();
+
+        assert!(!t.lifecycle.ask());
+        t.resize(size(300, 150));
+        assert!(
+            !t.lifecycle.ask(),
+            "a resize to the size drawn changes nothing"
+        );
+        // An animation frame that comes anyway draws nothing.
+        assert_eq!(t.lifecycle.frame(&World::default()), []);
+        assert_eq!(t.log(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn the_changes_before_a_frame_share_it() {
+        let mut t = Test::new();
+        t.drawing("canvas", size(300, 150));
+        t.log();
+
+        t.lifecycle.changed();
+        assert!(t.lifecycle.ask());
+        t.lifecycle.changed();
+        t.resize(size(400, 200));
+        assert!(!t.lifecycle.ask(), "the frame asked for is enough");
+
+        assert_eq!(t.lifecycle.frame(&World::default()), []);
+        assert_eq!(t.log(), ["canvas draws 400x200"]);
+        assert!(!t.lifecycle.ask());
+
+        // A change after it asks for another.
+        t.lifecycle.changed();
+        t.frame();
+        assert_eq!(t.log(), ["canvas draws 400x200"]);
     }
 
     #[test]
@@ -319,28 +408,30 @@ mod tests {
         let message = "no adapter".to_owned();
         assert_eq!(posted, [FromRenderer::Error { message }]);
         assert_eq!(t.resize(size(800, 600)), []);
+        t.lifecycle.changed();
+        assert!(!t.lifecycle.ask());
         t.drawing("second", size(800, 600));
     }
 
     #[test]
-    fn a_frame_that_fails_is_reported_and_the_next_resize_tries_again() {
+    fn a_frame_that_fails_is_reported_and_the_next_change_tries_again() {
         let mut t = Test::new();
         let attempt = t.start("canvas", size(300, 150));
         let failing = Fake {
             fails: true,
             ..t.surface("canvas")
         };
+        assert_eq!(
+            t.lifecycle.started(attempt, Ok(failing)),
+            [FromRenderer::Started]
+        );
 
-        let posted = t.lifecycle.started(attempt, Ok(failing));
-
-        let error = FromRenderer::Error {
+        let error = || FromRenderer::Error {
             message: "canvas can't draw".to_owned(),
         };
-        assert_eq!(posted, [FromRenderer::Started, error]);
-        let error = FromRenderer::Error {
-            message: "canvas can't draw".to_owned(),
-        };
-        assert_eq!(t.resize(size(800, 600)), [error]);
+        assert_eq!(t.frame(), [error()]);
+        t.resize(size(800, 600));
+        assert_eq!(t.frame(), [error()]);
         assert_eq!(t.log(), ["canvas draws 300x150", "canvas draws 800x600"]);
     }
 
@@ -364,7 +455,8 @@ mod tests {
         assert_eq!(t.lifecycle.started(first, Ok(t.surface("first"))), []);
         let posted = t.lifecycle.started(second, Ok(t.surface("second")));
 
-        assert_eq!(posted, [FromRenderer::Started, frame(300, 150)]);
+        assert_eq!(posted, [FromRenderer::Started]);
+        t.frame();
         assert_eq!(t.log(), ["first destroyed", "second draws 300x150"]);
     }
 
@@ -372,6 +464,8 @@ mod tests {
     fn a_lost_device_is_reported_once_and_nothing_draws_until_a_fresh_canvas() {
         let mut t = Test::new();
         let attempt = t.drawing("first", size(300, 150));
+        t.lifecycle.changed();
+        assert!(t.lifecycle.ask());
         t.log();
 
         let posted = t.lifecycle.lost(attempt, "GPU process crashed".to_owned());
@@ -381,8 +475,32 @@ mod tests {
         assert_eq!(t.log(), ["first destroyed"]);
         assert_eq!(t.resize(size(800, 600)), []);
         assert_eq!(t.lifecycle.lost(attempt, "again".to_owned()), []);
+        assert_eq!(t.lifecycle.frame(&World::default()), []);
+        assert_eq!(
+            t.log(),
+            [] as [String; 0],
+            "the frame asked for finds nothing"
+        );
 
         t.drawing("fresh", size(800, 600));
+        assert_eq!(t.log(), ["fresh draws 800x600"]);
+    }
+
+    #[test]
+    fn a_frame_asked_for_before_a_new_surface_draws_on_it() {
+        let mut t = Test::new();
+        let first = t.drawing("first", size(300, 150));
+        t.lifecycle.changed();
+        assert!(t.lifecycle.ask());
+        t.lifecycle.lost(first, "lost".to_owned());
+        let second = t.start("second", size(300, 150));
+        t.lifecycle.started(second, Ok(t.surface("second")));
+        t.log();
+
+        assert!(!t.lifecycle.ask(), "the frame asked for is still to come");
+        t.lifecycle.frame(&World::default());
+
+        assert_eq!(t.log(), ["second draws 300x150"]);
     }
 
     #[test]
@@ -411,6 +529,8 @@ mod tests {
         assert_eq!(t.log(), ["canvas destroyed"]);
         assert_eq!(t.lifecycle.lost(attempt, "destroyed".to_owned()), []);
         assert_eq!(t.resize(size(800, 600)), []);
+        t.lifecycle.changed();
+        assert!(!t.lifecycle.ask());
     }
 
     #[test]
@@ -429,15 +549,20 @@ mod tests {
         let mut t = Test::new();
         let attempt = t.start("first", size(300, 150));
         assert!(t.lifecycle.drawing().is_none(), "it's starting");
+        assert!(!t.lifecycle.draws(attempt));
         t.lifecycle.started(attempt, Ok(t.surface("first")));
         let drawing = t.lifecycle.drawing().map(|surface| surface.name);
         assert_eq!(drawing, Some("first"));
+        assert!(t.lifecycle.draws(attempt));
 
         t.lifecycle.lost(attempt, "lost".to_owned());
         assert!(t.lifecycle.drawing().is_none(), "its device is lost");
-        t.drawing("second", size(300, 150));
+        assert!(!t.lifecycle.draws(attempt));
+        let second = t.drawing("second", size(300, 150));
+        assert!(t.lifecycle.draws(second) && !t.lifecycle.draws(attempt));
         t.stop();
         assert!(t.lifecycle.drawing().is_none(), "it has stopped");
+        assert!(!t.lifecycle.draws(second));
     }
 
     #[test]

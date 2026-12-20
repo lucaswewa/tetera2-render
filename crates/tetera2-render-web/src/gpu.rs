@@ -1,23 +1,36 @@
 //! The GPU on the worker's canvas: WebGPU, through wgpu.
+//!
+//! - **A frame draws the scene followed** with the mesh pass, from a camera that frames it; until
+//!   a scene is followed, the test scene.
+//! - **Its statistics go to the page once the GPU has finished it:** its time, from the start of
+//!   the draw until then; the triangles drawn; and the bytes the renderer has on the GPU, its
+//!   clusters, depth buffer and the pass's buffers. The canvas's own textures are the browser's,
+//!   and aren't counted.
 
 use std::sync::Arc;
 
 use tetera2_protocol::Handle;
 use tetera2_protocol::mesh::Contents;
-use tetera2_render::{Cache, Size, TestTriangle};
+use tetera2_render::{Cache, Camera, Depth, Drawn, MeshPass, Size, TestTriangle, World};
 use web_sys::OffscreenCanvas;
 
 use crate::lifecycle::{Attempt, Surface};
+use crate::messages::FrameStatistics;
 use crate::worker;
 
 /// A device of its own, drawing on one canvas.
 pub struct Gpu {
+    /// Its start's number, which its frames' statistics carry.
+    attempt: Attempt,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// The canvas's configuration: its format, and its size once it has drawn.
     config: wgpu::SurfaceConfiguration,
+    /// The depth buffer, at the canvas's size, once it has drawn.
+    depth: Option<Depth>,
     triangle: TestTriangle,
+    meshes: MeshPass,
     /// The clusters the chunk fetcher uploaded, on this device.
     cache: Cache,
 }
@@ -76,29 +89,35 @@ impl Gpu {
             view_formats: vec![format.add_srgb_suffix()],
         };
         let triangle = TestTriangle::new(&device, format.add_srgb_suffix());
+        let meshes = MeshPass::new(&device, format.add_srgb_suffix());
         Ok(Gpu {
+            attempt,
             surface,
             device,
             queue,
             config,
+            depth: None,
             triangle,
+            meshes,
             cache: Cache::default(),
         })
     }
 
-    /// Uploads the cluster `handle` to this device, unless it's there already.
-    pub fn upload(&mut self, handle: Handle, contents: &Contents) {
-        self.cache.upload(&self.device, handle, contents);
+    /// Uploads the cluster `handle` to this device, unless it's there already: whether it was
+    /// uploaded.
+    pub fn upload(&mut self, handle: Handle, contents: &Contents) -> bool {
+        self.cache.upload(&self.device, handle, contents)
     }
 
-    /// Destroys the cluster `handle`'s buffers.
-    pub fn release(&mut self, handle: &Handle) {
-        self.cache.release(handle);
+    /// Destroys the cluster `handle`'s buffers: whether there were any.
+    pub fn release(&mut self, handle: &Handle) -> bool {
+        self.cache.release(handle)
     }
 }
 
 impl Surface for Gpu {
-    fn draw(&mut self, size: Size) -> Result<Size, String> {
+    fn draw(&mut self, size: Size, world: &World) -> Result<(), String> {
+        let start = worker::now();
         let size = size.clamped(self.device.limits().max_texture_dimension_2d);
         if (size.width, size.height) != (self.config.width, self.config.height) {
             // This sets the canvas's width and height too.
@@ -106,6 +125,13 @@ impl Surface for Gpu {
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
         }
+        let sized = |depth: &Depth| depth.size() == (size.width, size.height);
+        if let Some(depth) = self.depth.take_if(|depth| !sized(depth)) {
+            depth.destroy();
+        }
+        let depth = self
+            .depth
+            .get_or_insert_with(|| Depth::new(&self.device, size.width, size.height));
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
@@ -118,14 +144,44 @@ impl Surface for Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.triangle.draw(&mut encoder, &view);
+        let drawn = if world.followed() {
+            let aspect = f64::from(size.width) / f64::from(size.height);
+            let camera = Camera::framing(world.bounds().as_ref(), aspect);
+            self.meshes.draw(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                depth,
+                world,
+                &self.cache,
+                &camera,
+            )
+        } else {
+            self.triangle.draw(&mut encoder, &view);
+            Drawn { triangles: 1 }
+        };
         self.queue.submit([encoder.finish()]);
         self.queue.present(texture);
-        Ok(size)
+
+        let statistics = FrameStatistics {
+            width: size.width,
+            height: size.height,
+            time: 0.0,
+            triangles: drawn.triangles,
+            bytes: self.cache.bytes() + depth.bytes() + self.meshes.bytes(),
+        };
+        let attempt = self.attempt;
+        self.queue.on_submitted_work_done(move || {
+            let time = worker::now() - start;
+            worker::drawn(attempt, FrameStatistics { time, ..statistics });
+        });
+        Ok(())
     }
 
     fn destroy(self) {
-        // Dropping a device on the web leaves it to the garbage collector, with its memory.
+        // Dropping a device on the web leaves it to the garbage collector, with its memory, which
+        // its buffers and textures are.
         self.device.destroy();
     }
 }

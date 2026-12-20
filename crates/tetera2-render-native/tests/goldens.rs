@@ -1,5 +1,6 @@
 //! Golden images: the renderer's output, drawn on WARP, compared with the images committed in
-//! `goldens/` within a tolerance, which `goldens/compare.rs` gives.
+//! `goldens/` within a tolerance, which `goldens/compare.rs` gives. They're of the test scene, and
+//! of fixture meshes, which `goldens/fixtures.rs` makes, drawn by the mesh pass.
 //!
 //! - **An image that doesn't match** fails its test. What it drew and the difference are saved
 //!   beside its golden image, as `<name>.actual.png` and `<name>.diff.png`, which git ignores.
@@ -9,13 +10,16 @@
 // Beside the images: a file of its own in `tests/` would be a test of its own.
 #[path = "goldens/compare.rs"]
 mod compare;
+#[path = "goldens/fixtures.rs"]
+mod fixtures;
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use compare::{MARK, Mismatch, TOLERANCE, compare};
-use tetera2_render::{CLEAR, Srgb, TRIANGLE};
+use fixtures::{STRAIGHT, about_x, about_z, placed};
+use tetera2_render::{CLEAR, Drawn, Srgb, TRIANGLE};
 use tetera2_render_native::{Image, Offscreen};
 
 /// Set by `cargo xtask goldens`: the tests write their images instead of comparing them.
@@ -89,6 +93,74 @@ fn a_triangle_of_another_colour_fails_and_its_difference_marks_it() {
     );
 }
 
+/// The core's grey, which it gives the meshes it imports.
+const GREY: [f64; 3] = [0.8, 0.8, 0.8];
+
+#[test]
+fn a_lit_cube() {
+    let offscreen = Offscreen::warp().expect("WARP opens");
+    let cube = fixtures::cube(1);
+    let at_the_origin = placed([1.0; 3], STRAIGHT, [0.0; 3]);
+    let (world, cache) = fixtures::world(offscreen.device(), &[(&cube, at_the_origin, GREY)]);
+
+    let (image, drawn) = offscreen
+        .draw(&world, &cache, WIDTH, HEIGHT)
+        .expect("WARP draws the cube");
+
+    assert_eq!(drawn, Drawn { triangles: 12 });
+    let centre = image.pixel(WIDTH / 2, HEIGHT / 2);
+    assert!(!shows(&centre, CLEAR), "the cube is over the centre");
+    for (x, y) in [(2, 2), (WIDTH - 3, HEIGHT - 3)] {
+        let corner = image.pixel(x, y);
+        assert!(shows(&corner, CLEAR), "({x}, {y}) is {corner:?}");
+    }
+    check("cube", &image);
+}
+
+/// Meshes that hide each other, and themselves, in part: a sphere; a torus through it, scaled
+/// unevenly and turned; and a cube, mirrored, in front of them. All moved `away` from the origin.
+fn meshes(away: [f64; 3]) -> (Image, Drawn) {
+    let offscreen = Offscreen::warp().expect("WARP opens");
+    let (sphere, torus, cube) = (fixtures::sphere(1), fixtures::torus(2), fixtures::cube(3));
+    let at = |x: f64, y: f64, z: f64| [x + away[0], y + away[1], z + away[2]];
+    let entities = [
+        (
+            &sphere,
+            placed([1.0; 3], STRAIGHT, at(0.0, 0.0, 0.0)),
+            [0.30, 0.55, 0.85],
+        ),
+        (
+            &torus,
+            placed([1.5, 1.5, 1.2], about_x(-35.0), at(0.0, 0.0, 0.0)),
+            [0.90, 0.55, 0.20],
+        ),
+        (
+            &cube,
+            placed([-0.4, 0.4, 0.4], about_z(30.0), at(1.0, -1.2, 0.0)),
+            [0.35, 0.75, 0.40],
+        ),
+    ];
+    let (world, cache) = fixtures::world(offscreen.device(), &entities);
+    offscreen
+        .draw(&world, &cache, WIDTH, HEIGHT)
+        .expect("WARP draws the meshes")
+}
+
+/// The plan's test of precision: the same meshes a million units from the origin, seen from as
+/// close, match the golden image of those at the origin. Placed in `f32` before the camera's eye
+/// was taken from them, their vertices would snap to sixteenths of a unit.
+#[test]
+fn meshes_in_depth_scaled_unevenly_and_mirrored_at_the_origin_and_a_million_units_from_it() {
+    let (image, drawn) = meshes([0.0; 3]);
+    let triangles = 2_208 + 2_304 + 12;
+    assert_eq!(drawn, Drawn { triangles });
+    check("meshes", &image);
+
+    let (far, drawn) = meshes([1.0e6, -1.0e6, 1.0e6]);
+    assert_eq!(drawn, Drawn { triangles });
+    matches("meshes", "meshes-far-away", &far);
+}
+
 /// Whether `pixel` shows `colour`, within the tolerance of a channel.
 fn shows(pixel: &[u8], colour: Srgb) -> bool {
     pixel[..3]
@@ -101,9 +173,22 @@ fn shows(pixel: &[u8], colour: Srgb) -> bool {
 /// When it doesn't match, it saves the image and the difference beside the golden one, and
 /// fails.
 fn check(name: &str, image: &Image) {
+    if std::env::var_os(WRITE).is_some() {
+        let golden = beside(name, "png");
+        write(&golden, image);
+        println!("wrote {}", golden.display());
+        return;
+    }
+    matches(name, name, image);
+}
+
+/// Compares `image` with the golden image `name`, even for `cargo xtask goldens`: an image that
+/// must match another test's, `drawn`. When it doesn't match, it saves the image and the
+/// difference beside the golden one, by `drawn`, and fails.
+fn matches(name: &str, drawn: &str, image: &Image) {
     let golden = beside(name, "png");
-    let actual = beside(name, "actual.png");
-    let diff = beside(name, "diff.png");
+    let actual = beside(drawn, "actual.png");
+    let diff = beside(drawn, "diff.png");
     // An earlier failure's are out of date, whatever happens now.
     for stale in [&actual, &diff] {
         match fs::remove_file(stale) {
@@ -114,11 +199,6 @@ fn check(name: &str, image: &Image) {
         }
     }
 
-    if std::env::var_os(WRITE).is_some() {
-        write(&golden, image);
-        println!("wrote {}", golden.display());
-        return;
-    }
     let expected = read(&golden).unwrap_or_else(|e| {
         panic!(
             "{name} has no golden image to compare with, {}: {e}. Draw it with `cargo xtask \
@@ -134,7 +214,7 @@ fn check(name: &str, image: &Image) {
             saved += &format!(", and the difference in {}", diff.display());
         }
         panic!(
-            "{name} doesn't match its golden image, {}: {mismatch}. {saved}. If the change is \
+            "{drawn} doesn't match its golden image, {}: {mismatch}. {saved}. If the change is \
              meant, draw the golden images again with `cargo xtask goldens`.",
             golden.display()
         );

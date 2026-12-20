@@ -6,8 +6,9 @@
 //!   target, so that nothing is made, or leaked, a socket. A socket given up loses its handlers,
 //!   so that its events never come back.
 //! - **The data socket's binary messages come as array buffers,** whole, rather than blobs to read.
-//! - **What each batch of changes did goes to the fetcher,** with the scene it made, so that it
-//!   fetches what the scene's meshes need; and its uploads and releases go to the GPU drawing.
+//! - **What each batch of changes did goes to the world drawn and to the fetcher,** with the scene
+//!   it made, so that the fetcher fetches what the scene's meshes need. Its uploads and releases
+//!   go to the GPU drawing, and the mesh frames it keeps and lets go to the world.
 //! - **A fetch carries the token as a bearer token,** as a page's `fetch` can.
 //! - **A pause is a timeout** whose callback frees itself once it's called.
 
@@ -106,6 +107,7 @@ fn perform_subscription(effect: subscription::Effect) {
             if let FromRenderer::Scene { applied, .. } = &message {
                 let effects = FOLLOWING.with_borrow_mut(|following| {
                     let scene = following.subscription.scene();
+                    worker::follow(scene, applied);
                     following.fetcher.follow(scene, applied)
                 });
                 effects.into_iter().for_each(perform_fetcher);
@@ -134,6 +136,8 @@ fn perform_fetcher(effect: fetcher::Effect) {
         }
         Effect::Upload { handle, contents } => worker::upload(handle, &contents),
         Effect::Release { handle } => worker::release(&handle),
+        Effect::Keep { handle, mesh } => worker::keep(handle, mesh),
+        Effect::LetGo { handle } => worker::let_go(&handle),
         Effect::Post(message) => post(&message),
     }
 }
