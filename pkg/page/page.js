@@ -28,6 +28,7 @@ const token = element('token')
 const connect = element('connect')
 const subscription = element('subscription')
 const scene = element('scene')
+const chunks = element('chunks')
 
 /** The lines the log keeps, the last ones. */
 const LINES = 500
@@ -60,6 +61,9 @@ function changed(update) {
   return `Version ${update.version}: ${parts.length === 0 ? 'no entity changed' : parts.join('; ')}`
 }
 
+/** Whether the chunk fetcher's socket was open, as its statistics last said. */
+let fetching = false
+
 if (endpoint instanceof HTMLInputElement) {
   endpoint.value = location.origin
 }
@@ -90,6 +94,16 @@ try {
     connectionLost: (message) => {
       subscription.textContent = `lost: ${message}`
       note(`Connection lost: ${message}`)
+    },
+    chunks: (statistics) => {
+      const { requested, received, cancelled, cached, inFlight, onGpu, connected } = statistics
+      chunks.textContent =
+        `${requested} requested, ${received} received, ${cancelled} cancelled, ` +
+        `${cached} cached; ${inFlight} in flight, ${onGpu} on the GPU`
+      if (connected !== fetching) {
+        fetching = connected
+        note(connected ? 'Data socket open' : 'Data socket closed')
+      }
     },
   })
   status.textContent = `Drawing, ${renderer.version}`

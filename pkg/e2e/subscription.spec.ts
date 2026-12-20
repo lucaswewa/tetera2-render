@@ -3,28 +3,7 @@
 // What the core can't be made to do on cue, such as `resync` or a change the scene disagrees
 // with, crates/tetera2-render-web/src/subscription.rs tests.
 import { expect } from './scene.js'
-import { line, moved, RESUMED_WITHIN, test, versions, following } from './core.js'
-
-/** A mesh to import: a tetrahedron, in ASCII PLY. */
-const TETRAHEDRON = `ply
-format ascii 1.0
-comment The renderer's spec of an import: a tetrahedron.
-element vertex 4
-property float x
-property float y
-property float z
-element face 4
-property list uchar int vertex_indices
-end_header
-0 0 0
-1 0 0
-0 1 0
-0 0 1
-3 0 2 1
-3 0 1 3
-3 0 3 2
-3 1 2 3
-`
+import { line, moved, RESUMED_WITHIN, TETRAHEDRON, test, versions, following } from './core.js'
 
 test('the scene follows the core, each change in the order the core made it', async ({
   page,

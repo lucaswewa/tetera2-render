@@ -15,6 +15,8 @@ wgpu = { workspace = true, features = ["dx12"] }
 
 [dev-dependencies]
 png.workspace = true
+# The GPU cache's tests: clusters' handles and contents.
+tetera2-protocol.workspace = true
 
 [lints]
 workspace = true

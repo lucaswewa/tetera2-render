@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use tetera2_render::{Size, TestTriangle};
+use tetera2_protocol::Handle;
+use tetera2_protocol::mesh::Contents;
+use tetera2_render::{Cache, Size, TestTriangle};
 use web_sys::OffscreenCanvas;
 
 use crate::lifecycle::{Attempt, Surface};
@@ -16,6 +18,8 @@ pub struct Gpu {
     /// The canvas's configuration: its format, and its size once it has drawn.
     config: wgpu::SurfaceConfiguration,
     triangle: TestTriangle,
+    /// The clusters the chunk fetcher uploaded, on this device.
+    cache: Cache,
 }
 
 impl Gpu {
@@ -78,7 +82,18 @@ impl Gpu {
             queue,
             config,
             triangle,
+            cache: Cache::default(),
         })
+    }
+
+    /// Uploads the cluster `handle` to this device, unless it's there already.
+    pub fn upload(&mut self, handle: Handle, contents: &Contents) {
+        self.cache.upload(&self.device, handle, contents);
+    }
+
+    /// Destroys the cluster `handle`'s buffers.
+    pub fn release(&mut self, handle: &Handle) {
+        self.cache.release(handle);
     }
 }
 

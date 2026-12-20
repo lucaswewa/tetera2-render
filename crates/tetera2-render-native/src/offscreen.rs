@@ -78,6 +78,11 @@ impl Offscreen {
         Ok(Offscreen { device, queue })
     }
 
+    /// The device, for what a test makes on it, such as the GPU cache's buffers.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
     /// Draws the test scene, the clear and the triangle, at `width` by `height` pixels, and reads
     /// it back.
     pub fn draw_test_triangle(&self, width: u32, height: u32) -> Result<Image, String> {

@@ -1,8 +1,9 @@
 // The pinned core (pins.toml), for the specs that follow one. Each test starts its own, managed
 // as the desktop app starts it, with a data root and a token folder of its own, on a port the
 // system picks. The page goes to it through a proxy that the test can cut, as a network that
-// drops does, or take offline. `cargo xtask e2e` names the core's server and the web root, a copy
-// of the page and the package's build, that the core serves the page from.
+// drops does, take offline, or have hold what the core sends on data sockets, as a slow network
+// does. `cargo xtask e2e` names the core's server and the web root, a copy of the page and the
+// package's build, that the core serves the page from.
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { connect, createServer, type Server, type Socket } from 'node:net'
@@ -30,6 +31,30 @@ export const RESUMED_WITHIN = 15_000
 
 /** How long a command's invocation may take to end. */
 const ENDED_WITHIN = 10_000
+
+/** How the request that opens a data socket starts. */
+const DATA_SOCKET = 'GET /content/socket '
+
+/** A mesh to import: a tetrahedron, in ASCII PLY. */
+export const TETRAHEDRON = `ply
+format ascii 1.0
+comment The renderer's spec of an import: a tetrahedron.
+element vertex 4
+property float x
+property float y
+property float z
+element face 4
+property list uchar int vertex_indices
+end_header
+0 0 0
+1 0 0
+0 1 0
+0 0 1
+3 0 2 1
+3 0 1 3
+3 0 3 2
+3 1 2 3
+`
 
 /** A command's acknowledgement: the version it made, and for an `add_entity`, the entity's id. */
 export interface Acknowledged {
@@ -188,6 +213,19 @@ export class Core {
     this.#proxy.offline = offline
   }
 
+  /**
+   * Holds what the core sends on the page's data sockets after each one's upgrade, as a slow
+   * network does, or lets it go on, in order.
+   */
+  set holding(holding: boolean) {
+    this.#proxy.holding = holding
+  }
+
+  /** How many bytes of what the core sent on data sockets were held, in all. */
+  get held(): number {
+    return this.#proxy.held
+  }
+
   /** Stops the core, as the desktop app does, and removes its folders. */
   async stop(): Promise<void> {
     await this.#proxy.close()
@@ -208,6 +246,10 @@ export class Core {
 class Proxy {
   readonly #server: Server
   readonly #sockets = new Set<Socket>()
+  /** What each data socket's page end waits for, while the proxy holds it. */
+  readonly #waiting = new Map<Socket, Buffer[]>()
+  #holding = false
+  #held = 0
   offline = false
 
   private constructor(server: Server) {
@@ -229,7 +271,23 @@ class Proxy {
     return `http://127.0.0.1:${address.port}`
   }
 
+  get held(): number {
+    return this.#held
+  }
+
+  set holding(holding: boolean) {
+    this.#holding = holding
+    if (!holding) {
+      for (const [page, chunks] of this.#waiting) {
+        chunks.forEach((chunk) => page.write(chunk))
+      }
+      this.#waiting.clear()
+    }
+  }
+
+  /** Cuts every connection, and what was held for them with them. */
   cut(): void {
+    this.#waiting.clear()
     for (const socket of this.#sockets) {
       socket.destroy()
     }
@@ -256,9 +314,53 @@ class Proxy {
       from.on('error', () => from.destroy())
       from.on('close', () => {
         this.#sockets.delete(from)
+        this.#waiting.delete(from)
         to.destroy()
       })
-      from.pipe(to)
+    }
+    // The page speaks first: what it asks for says whether the connection is a data socket.
+    client.once('data', (request: Buffer) => {
+      if (request.toString('latin1').startsWith(DATA_SOCKET)) {
+        core.on('data', this.#upgraded(client))
+      } else {
+        core.pipe(client)
+      }
+    })
+    client.pipe(core)
+  }
+
+  /**
+   * What the core sends on a data socket, for its page end: the upgrade's response at once, and
+   * the frames after it held while the proxy holds them.
+   */
+  #upgraded(page: Socket): (chunk: Buffer) => void {
+    let head = Buffer.alloc(0)
+    let upgraded = false
+    return (chunk) => {
+      let frames = chunk
+      if (!upgraded) {
+        head = Buffer.concat([head, chunk])
+        const end = head.indexOf('\r\n\r\n')
+        if (end < 0) {
+          page.write(chunk)
+          return
+        }
+        upgraded = true
+        const rest = head.length - (end + 4)
+        page.write(chunk.subarray(0, chunk.length - rest))
+        frames = chunk.subarray(chunk.length - rest)
+      }
+      if (frames.length === 0) {
+        return
+      }
+      if (this.#holding) {
+        this.#held += frames.length
+        const waiting = this.#waiting.get(page) ?? []
+        waiting.push(frames)
+        this.#waiting.set(page, waiting)
+      } else {
+        page.write(frames)
+      }
     }
   }
 }

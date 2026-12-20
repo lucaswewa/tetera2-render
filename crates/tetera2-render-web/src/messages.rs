@@ -4,6 +4,7 @@
 use tetera2_protocol::Version;
 use tetera2_render::{Applied, Size};
 
+use crate::fetcher::Statistics;
 use crate::subscription::Core;
 
 /// A message from the page. `C` is the canvas: an `OffscreenCanvas` in the worker, and anything
@@ -87,6 +88,8 @@ pub enum FromRenderer {
         /// Why, for people.
         message: String,
     },
+    /// The chunk fetcher's statistics have changed.
+    Chunks(Statistics),
 }
 
 /// A size from the page, whose numbers are JavaScript's: any number at all. Its pixels are

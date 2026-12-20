@@ -134,6 +134,14 @@ impl<S: Surface> Lifecycle<S> {
         vec![FromRenderer::DeviceLost { message }]
     }
 
+    /// The surface drawing, if one is. Its device holds the GPU's cache, which goes with it.
+    pub fn drawing(&mut self) -> Option<&mut S> {
+        match &mut self.state {
+            State::Drawing { surface, .. } => Some(surface),
+            State::Waiting | State::Starting { .. } | State::Stopped => None,
+        }
+    }
+
     /// The device of a start reported an error that no code was waiting for: a validation error,
     /// say. Only the one drawing counts.
     pub fn gpu_error(&self, attempt: Attempt, message: String) -> Vec<FromRenderer> {
@@ -414,6 +422,22 @@ mod tests {
         assert_eq!(t.lifecycle.started(attempt, Ok(t.surface("canvas"))), []);
 
         assert_eq!(t.log(), ["canvas destroyed"]);
+    }
+
+    #[test]
+    fn only_a_surface_that_draws_is_the_one_drawing() {
+        let mut t = Test::new();
+        let attempt = t.start("first", size(300, 150));
+        assert!(t.lifecycle.drawing().is_none(), "it's starting");
+        t.lifecycle.started(attempt, Ok(t.surface("first")));
+        let drawing = t.lifecycle.drawing().map(|surface| surface.name);
+        assert_eq!(drawing, Some("first"));
+
+        t.lifecycle.lost(attempt, "lost".to_owned());
+        assert!(t.lifecycle.drawing().is_none(), "its device is lost");
+        t.drawing("second", size(300, 150));
+        t.stop();
+        assert!(t.lifecycle.drawing().is_none(), "it has stopped");
     }
 
     #[test]

@@ -23,6 +23,7 @@ wgpu = { workspace = true, features = ["webgpu"] }
 js-sys.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
+    "BinaryType",
     "CloseEvent",
     "DedicatedWorkerGlobalScope",
     "Headers",

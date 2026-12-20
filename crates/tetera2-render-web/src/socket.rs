@@ -1,32 +1,38 @@
-//! The subscription's platform, in the worker: its WebSocket, the snapshots' fetches and the
-//! pauses. Each event goes to the subscription's logic (`subscription.rs`), and what it asks for is
-//! done here.
+//! The platform of the subscription and of the chunk fetcher, in the worker: their WebSockets, the
+//! snapshots' fetches and the pauses. Each event goes to the logic it's for (`subscription.rs`,
+//! `fetcher.rs`), and what that asks for is done here.
 //!
-//! - **One handler of each kind serves every socket,** and finds the socket's number by the
-//!   event's target, so that nothing is made, or leaked, a socket. A socket given up loses its
-//!   handlers, so that its events never come back.
+//! - **One handler of each kind serves every socket,** and finds the socket by the event's
+//!   target, so that nothing is made, or leaked, a socket. A socket given up loses its handlers,
+//!   so that its events never come back.
+//! - **The data socket's binary messages come as array buffers,** whole, rather than blobs to read.
+//! - **What each batch of changes did goes to the fetcher,** with the scene it made, so that it
+//!   fetches what the scene's meshes need; and its uploads and releases go to the GPU drawing.
 //! - **A fetch carries the token as a bearer token,** as a page's `fetch` can.
 //! - **A pause is a timeout** whose callback frees itself once it's called.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use js_sys::Uint8Array;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    CloseEvent, Event, Headers, MessageEvent, Request, RequestInit, Response, WebSocket,
+    BinaryType, CloseEvent, Event, Headers, MessageEvent, Request, RequestInit, Response, WebSocket,
 };
 
-use crate::subscription::{Core, Effect, Subscription};
-use crate::worker::{post, scope};
+use crate::fetcher::{self, Fetcher};
+use crate::messages::FromRenderer;
+use crate::subscription::{self, Core, Subscription};
+use crate::worker::{self, post, scope};
 
 /// The code of a connection lost without a close, which a browser gives such a socket.
 const ABNORMAL: u16 = 1006;
 
 thread_local! {
-    /// The subscription, and the sockets open for it. A worker has one thread, so its events
-    /// reach them here.
+    /// The subscription, the fetcher, and their sockets. A worker has one thread, so their
+    /// events reach them here.
     static FOLLOWING: RefCell<Following> = RefCell::new(Following::default());
     /// The handlers every socket shares.
     static HANDLERS: Handlers = Handlers::new();
@@ -35,99 +41,198 @@ thread_local! {
 #[derive(Default)]
 struct Following {
     subscription: Subscription,
-    /// The sockets open, by their numbers.
-    sockets: Vec<(u64, WebSocket)>,
+    fetcher: Fetcher,
+    /// The sockets open: whose each is, its number, and it.
+    sockets: Vec<(Owner, u64, WebSocket)>,
 }
 
-/// Follows `core`'s scene, in place of the core it followed.
+/// Whose a socket is. Each numbers its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Subscription,
+    Fetcher,
+}
+
+/// Follows `core`'s scene, and fetches its chunks, in place of the core before.
 pub fn connect(core: Core) {
-    run(|subscription| subscription.connect(core));
+    run_subscription(|subscription| subscription.connect(core.clone()));
+    run_fetcher(|fetcher| fetcher.connect(core));
 }
 
 /// Stops following the core.
 pub fn stop() {
-    run(Subscription::stop);
+    run_subscription(Subscription::stop);
+    run_fetcher(Fetcher::stop);
+}
+
+/// A device draws, which the fetcher's clusters go to, or none does.
+pub fn device(ready: bool) {
+    run_fetcher(|fetcher| fetcher.device(ready));
 }
 
 /// Gives the subscription an event, then does what it asks.
-fn run(event: impl FnOnce(&mut Subscription) -> Vec<Effect>) {
+fn run_subscription(event: impl FnOnce(&mut Subscription) -> Vec<subscription::Effect>) {
     let effects = FOLLOWING.with_borrow_mut(|following| event(&mut following.subscription));
-    effects.into_iter().for_each(perform);
+    effects.into_iter().for_each(perform_subscription);
 }
 
-fn perform(effect: Effect) {
+/// Gives the fetcher an event, then does what it asks.
+fn run_fetcher(event: impl FnOnce(&mut Fetcher) -> Vec<fetcher::Effect>) {
+    let effects = FOLLOWING.with_borrow_mut(|following| event(&mut following.fetcher));
+    effects.into_iter().for_each(perform_fetcher);
+}
+
+fn perform_subscription(effect: subscription::Effect) {
+    use subscription::Effect;
     match effect {
-        Effect::Open { socket, url } => open(socket, &url),
+        Effect::Open { socket, url } => open(Owner::Subscription, socket, &url),
         Effect::Send { socket, text } => {
-            // A send fails only on a socket that's closing: its close comes next.
-            if let Some(open) = find(socket) {
-                let _ = open.send_with_str(&text);
-            }
+            send(Owner::Subscription, socket, |open| {
+                open.send_with_str(&text)
+            });
         }
-        Effect::Close { socket } => {
-            let removed = FOLLOWING.with_borrow_mut(|following| remove(following, socket));
-            if let Some(closed) = removed {
-                detach(&closed);
-                let _ = closed.close();
-            }
-        }
+        Effect::Close { socket } => close(Owner::Subscription, socket),
         Effect::Fetch { fetch, url, token } => wasm_bindgen_futures::spawn_local(async move {
-            let fetched = get(&url, token.as_deref()).await;
-            run(|subscription| subscription.fetched(fetch, fetched));
+            let got = get(&url, token.as_deref()).await;
+            run_subscription(|subscription| subscription.fetched(fetch, got));
         }),
         Effect::Wait { pause, after } => {
-            let due = Closure::once_into_js(move || run(|subscription| subscription.due(pause)));
-            let millis = i32::try_from(after.as_millis()).unwrap_or(i32::MAX);
-            let _ = scope()
-                .set_timeout_with_callback_and_timeout_and_arguments_0(due.unchecked_ref(), millis);
+            wait(after, move || {
+                run_subscription(|subscription| subscription.due(pause));
+            });
         }
+        Effect::Post(message) => {
+            post(&message);
+            if let FromRenderer::Scene { applied, .. } = &message {
+                let effects = FOLLOWING.with_borrow_mut(|following| {
+                    let scene = following.subscription.scene();
+                    following.fetcher.follow(scene, applied)
+                });
+                effects.into_iter().for_each(perform_fetcher);
+            }
+        }
+    }
+}
+
+fn perform_fetcher(effect: fetcher::Effect) {
+    use fetcher::Effect;
+    match effect {
+        Effect::Open { socket, url } => open(Owner::Fetcher, socket, &url),
+        Effect::Text { socket, text } => {
+            send(Owner::Fetcher, socket, |open| open.send_with_str(&text));
+        }
+        Effect::Binary { socket, frame } => {
+            send(Owner::Fetcher, socket, |open| {
+                open.send_with_u8_array(&frame)
+            });
+        }
+        Effect::Close { socket } => close(Owner::Fetcher, socket),
+        Effect::Wait { pause, after } => {
+            wait(after, move || {
+                run_fetcher(|fetcher| fetcher.due(pause));
+            });
+        }
+        Effect::Upload { handle, contents } => worker::upload(handle, &contents),
+        Effect::Release { handle } => worker::release(&handle),
         Effect::Post(message) => post(&message),
     }
 }
 
-fn open(socket: u64, url: &str) {
+fn open(owner: Owner, socket: u64, url: &str) {
     match WebSocket::new(url) {
         Ok(opened) => {
+            opened.set_binary_type(BinaryType::Arraybuffer);
             HANDLERS.with(|handlers| handlers.attach(&opened));
-            FOLLOWING.with_borrow_mut(|following| following.sockets.push((socket, opened)));
+            FOLLOWING.with_borrow_mut(|following| following.sockets.push((owner, socket, opened)));
         }
         // An address the browser won't open a socket to: as a socket lost at once.
-        Err(e) => {
-            let reason = describe(&e);
-            run(|subscription| subscription.closed(socket, ABNORMAL, &reason));
+        Err(e) => closed(owner, socket, ABNORMAL, &describe(&e)),
+    }
+}
+
+/// Sends on the socket, if it's open. A send fails only on a socket that's closing: its close
+/// comes next.
+fn send(owner: Owner, socket: u64, send: impl FnOnce(&WebSocket) -> Result<(), JsValue>) {
+    let open = FOLLOWING.with_borrow(|following| {
+        let mut sockets = following.sockets.iter();
+        let found = sockets.find(|(whose, number, _)| (*whose, *number) == (owner, socket));
+        found.map(|(_, _, open)| open.clone())
+    });
+    if let Some(open) = open {
+        let _ = send(&open);
+    }
+}
+
+fn close(owner: Owner, socket: u64) {
+    let removed = FOLLOWING.with_borrow_mut(|following| {
+        let at = following
+            .sockets
+            .iter()
+            .position(|(whose, number, _)| (*whose, *number) == (owner, socket))?;
+        Some(following.sockets.swap_remove(at).2)
+    });
+    if let Some(closed) = removed {
+        detach(&closed);
+        let _ = closed.close();
+    }
+}
+
+/// Calls `due` once `after` has passed.
+fn wait(after: Duration, due: impl FnOnce() + 'static) {
+    let due = Closure::once_into_js(due);
+    let millis = i32::try_from(after.as_millis()).unwrap_or(i32::MAX);
+    let _ =
+        scope().set_timeout_with_callback_and_timeout_and_arguments_0(due.unchecked_ref(), millis);
+}
+
+fn opened(owner: Owner, socket: u64) {
+    match owner {
+        Owner::Subscription => run_subscription(|subscription| subscription.opened(socket)),
+        Owner::Fetcher => run_fetcher(|fetcher| fetcher.opened(socket)),
+    }
+}
+
+fn received(owner: Owner, socket: u64, data: &JsValue) {
+    match owner {
+        Owner::Subscription => {
+            // A binary message isn't the subscription's, and is read as nothing.
+            let text = data.as_string().unwrap_or_default();
+            run_subscription(|subscription| subscription.received(socket, &text));
+        }
+        Owner::Fetcher => {
+            // A text message isn't a frame: its bytes, which no frame starts with, say so.
+            let bytes = match data.as_string() {
+                Some(text) => text.into_bytes(),
+                None => Uint8Array::new(data).to_vec(),
+            };
+            run_fetcher(|fetcher| fetcher.received(socket, &bytes));
         }
     }
 }
 
-/// The socket numbered `socket`, if it's open.
-fn find(socket: u64) -> Option<WebSocket> {
-    FOLLOWING.with_borrow(|following| {
-        following
-            .sockets
-            .iter()
-            .find(|(number, _)| *number == socket)
-            .map(|(_, open)| open.clone())
-    })
+fn closed(owner: Owner, socket: u64, code: u16, reason: &str) {
+    match owner {
+        Owner::Subscription => {
+            run_subscription(|subscription| subscription.closed(socket, code, reason));
+        }
+        Owner::Fetcher => run_fetcher(|fetcher| fetcher.closed(socket, code, reason)),
+    }
 }
 
-fn remove(following: &mut Following, socket: u64) -> Option<WebSocket> {
-    let at = following
-        .sockets
-        .iter()
-        .position(|(number, _)| *number == socket)?;
-    Some(following.sockets.swap_remove(at).1)
-}
-
-/// The number of the socket that `event` is for, if it's open: removed from those open if the
-/// event is its close.
-fn number(event: &Event, closes: bool) -> Option<u64> {
+/// Whose the socket that `event` is for is, and its number, if it's open: removed from those
+/// open if the event is its close.
+fn target(event: &Event, closes: bool) -> Option<(Owner, u64)> {
     let target: WebSocket = event.target()?.dyn_into().ok()?;
     FOLLOWING.with_borrow_mut(|following| {
-        let &(socket, _) = following.sockets.iter().find(|(_, open)| *open == target)?;
+        let at = following
+            .sockets
+            .iter()
+            .position(|(_, _, open)| *open == target)?;
+        let (owner, socket, _) = following.sockets[at];
         if closes {
-            remove(following, socket);
+            following.sockets.swap_remove(at);
         }
-        Some(socket)
+        Some((owner, socket))
     })
 }
 
@@ -142,21 +247,18 @@ impl Handlers {
     fn new() -> Handlers {
         Handlers {
             open: Closure::new(|event: Event| {
-                if let Some(socket) = number(&event, false) {
-                    run(|subscription| subscription.opened(socket));
+                if let Some((owner, socket)) = target(&event, false) {
+                    opened(owner, socket);
                 }
             }),
             message: Closure::new(|event: MessageEvent| {
-                // A binary message isn't the subscription's, and is read as nothing.
-                let text = event.data().as_string().unwrap_or_default();
-                if let Some(socket) = number(&event, false) {
-                    run(|subscription| subscription.received(socket, &text));
+                if let Some((owner, socket)) = target(&event, false) {
+                    received(owner, socket, &event.data());
                 }
             }),
             close: Closure::new(|event: CloseEvent| {
-                if let Some(socket) = number(&event, true) {
-                    let reason = event.reason();
-                    run(|subscription| subscription.closed(socket, event.code(), &reason));
+                if let Some((owner, socket)) = target(&event, true) {
+                    closed(owner, socket, event.code(), &event.reason());
                 }
             }),
         }

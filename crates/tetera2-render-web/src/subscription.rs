@@ -36,7 +36,15 @@ const FIRST_PAUSE: Duration = Duration::from_millis(250);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 
 /// The code with which the core closes a socket it refuses.
-const REFUSED: u16 = 1008;
+pub(crate) const REFUSED: u16 = 1008;
+
+/// The pause before a socket lost `pauses` times in a row since the core last answered is opened
+/// again: a quarter of a second, doubling up to five. The data socket's too.
+pub(crate) fn pause_after(pauses: u32) -> Duration {
+    FIRST_PAUSE
+        .saturating_mul(1 << pauses.min(8))
+        .min(LONGEST_PAUSE)
+}
 
 /// The first version, before anything is applied.
 const ZERO: Version = match Version::new(0) {
@@ -79,11 +87,28 @@ impl Core {
 
     /// The subscription's WebSocket.
     fn socket(&self) -> String {
+        self.websocket("/subscription/socket")
+    }
+
+    /// The data socket, on which content is fetched by its handle (`fetcher.rs`).
+    pub(crate) fn content_socket(&self) -> String {
+        self.websocket("/content/socket")
+    }
+
+    /// The first message on either socket, if the core asks for a token: the token, as teta-wot
+    /// takes it from a browser.
+    pub(crate) fn authorization(&self) -> Option<String> {
+        let token = self.token.as_ref()?;
+        Some(serde_json::json!({ "authorization": format!("Bearer {token}") }).to_string())
+    }
+
+    /// The WebSocket at `path`.
+    fn websocket(&self, path: &str) -> String {
         let socket = match self.endpoint.strip_prefix("https") {
             Some(after) => format!("wss{after}"),
             None => format!("ws{}", &self.endpoint["http".len()..]),
         };
-        socket + "/subscription/socket"
+        socket + path
     }
 
     /// Where content is fetched by its handle.
@@ -167,8 +192,7 @@ impl Default for Subscription {
 }
 
 impl Subscription {
-    /// The scene, as last applied. Only the tests read it, until R2.4's chunks and R2.5's meshes.
-    #[cfg(test)]
+    /// The scene, as last applied, whose meshes the chunk fetcher fetches.
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -199,12 +223,8 @@ impl Subscription {
             return vec![];
         }
         let mut effects = Vec::new();
-        if let Some(token) = &core.token {
-            let text = serde_json::json!({ "authorization": format!("Bearer {token}") });
-            effects.push(Effect::Send {
-                socket,
-                text: text.to_string(),
-            });
+        if let Some(text) = core.authorization() {
+            effects.push(Effect::Send { socket, text });
         }
         let subscribe = ClientMessage::Subscribe {
             topic: Topic::Scene,
@@ -417,9 +437,7 @@ impl Subscription {
     /// Tells the page `why`, and waits before the socket is opened again: longer each time the
     /// core doesn't answer.
     fn pause(&mut self, why: FromRenderer) -> Vec<Effect> {
-        let after = FIRST_PAUSE
-            .saturating_mul(1 << self.pauses.min(8))
-            .min(LONGEST_PAUSE);
+        let after = pause_after(self.pauses);
         self.pauses = self.pauses.saturating_add(1);
         let pause = self.number();
         self.state = State::Pausing { pause };
