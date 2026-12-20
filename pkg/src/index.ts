@@ -376,7 +376,8 @@ function forwardInput(element: HTMLCanvasElement, forward: (input: Input) => voi
       forward({ kind: 'move', pointer: event.pointerId, x: event.offsetX, y: event.offsetY })
     }
   })
-  // After the pointer's up or its cancel, and when the canvas goes.
+  // After the pointer's up or its cancel. When the canvas goes, the browser tells the document
+  // instead, and the worker ends the drag as the fresh canvas starts.
   element.addEventListener('lostpointercapture', (event) => {
     forward({ kind: 'up', pointer: event.pointerId })
   })

@@ -235,10 +235,15 @@ test('a moved camera stays as the scene changes, and a double-click frames the s
   page,
   core,
 }) => {
-  await framedCube(page, core)
+  const framed = pose(await framedCube(page, core))
   await drag(page, right(page), -40, 20)
   await drag(page, right(page), 60, 30, { button: 'right' })
   await page.mouse.wheel(0, -300)
+  // The wheel's zoom, the last of the input, before the frames stop: until it has come, the count
+  // of frames in the last second may still be the framing's.
+  await expect
+    .poll(async () => pose(await camera(page)).distance)
+    .toBeCloseTo(framed.distance * Math.exp(-0.6), 6)
   await still(page)
   const moved = await camera(page)
 
